@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # 上游按工具链分支引用，这里固定 master 提交并单独指定 stable。
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -121,7 +121,7 @@ jobs:
             shell: pwsh
             platform: windows-x64
             target: x86_64-pc-windows-msvc
-            bundles: nsis,msi
+            bundles: nsis
           - os: macos-latest
             shell: bash
             platform: macos-arm64
@@ -136,7 +136,7 @@ jobs:
             shell: bash
             platform: linux-x64
             target: x86_64-unknown-linux-gnu
-            bundles: deb,appimage
+            bundles: deb,rpm,appimage
     env:
       DISKMAP_VERSION: ${{ needs.version.outputs.version }}
       TAURI_CLI_VERSION: ${{ needs.version.outputs.tauri_cli }}
@@ -144,7 +144,7 @@ jobs:
       APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
@@ -160,7 +160,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf file
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf file rpm
       - name: 安装固定版本 Tauri CLI（Linux / macOS）
         if: runner.os != 'Windows'
         shell: bash
@@ -173,7 +173,7 @@ jobs:
         run: |
           cargo install tauri-cli --version $env:TAURI_CLI_VERSION --locked `
             --root "$env:GITHUB_WORKSPACE/target/tools" --target-dir "$env:GITHUB_WORKSPACE/target/tauri-cli-build"
-      - name: 编译单独的 CLI
+      - name: 编译随包附带的 CLI
         run: cargo build --release -p diskmap-cli --locked
       - name: CLI 的 macOS ad-hoc 签名
         if: runner.os == 'macOS'
@@ -209,7 +209,7 @@ jobs:
         shell: bash
         timeout-minutes: 20
         run: bash crates/diskmap-desktop/packaging/smoke-macos.sh "$DISKMAP_VERSION" '${{ matrix.platform }}'
-      - name: Linux 安装 deb、AppImage 与压缩包自检
+      - name: Linux 安装 deb、rpm，AppImage 与压缩包自检
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 20
@@ -253,15 +253,22 @@ jobs:
           pattern: DiskMap-package-*
           path: target/packaging/out
           merge-multiple: true
-      - name: 核对全部 13 个产物并生成校验和
+      - name: 核对发布清单并生成校验和与发布说明
         run: |
           python -B crates/diskmap-desktop/packaging/package.py checksums
+          python -B crates/diskmap-desktop/packaging/package.py notes
           cd target/packaging/out
           sha256sum --check SHA256SUMS.txt
       - uses: actions/upload-artifact@v7
         with:
           name: DiskMap-release
           path: target/packaging/out/*
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DiskMap-notes
+          path: target/packaging/notes.md
           if-no-files-found: error
           overwrite: true
 
@@ -277,6 +284,10 @@ jobs:
         with:
           name: DiskMap-release
           path: target/packaging/out
+      - uses: actions/download-artifact@v8
+        with:
+          name: DiskMap-notes
+          path: target/packaging
       - name: 创建 GitHub Release
         shell: bash
         env:
@@ -289,4 +300,4 @@ jobs:
           if [[ "$DISKMAP_VERSION" == *-* ]]; then release_args+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" ./* \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "DiskMap $GITHUB_REF_NAME" --generate-notes "${release_args[@]}"
+            --title "DiskMap $DISKMAP_VERSION" --notes-file ../notes.md "${release_args[@]}"

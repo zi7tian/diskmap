@@ -25,7 +25,7 @@ function Assert-PreservedData {
 
 function Invoke-CheckedProcess([string]$File, [string]$Arguments) {
     $process = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
-    if ($process.ExitCode -notin 0, 3010) {
+    if ($process.ExitCode -ne 0) {
         throw "安装或卸载失败 / Installer failed ($($process.ExitCode)) $File"
     }
 }
@@ -104,28 +104,6 @@ try {
 }
 Assert-PreservedData
 
-$msi = Join-Path $out "DiskMap-$Version-windows-x64.msi"
-$msiDir = Join-Path $env:ProgramFiles 'DiskMap'
-$msiInstalled = $false
-try {
-    # 没有 INSTALLDIR，验证 MSI 未复用先前 NSIS 的 HKCU 路径。
-    Invoke-CheckedProcess 'msiexec.exe' ('/i "{0}" /qn /norestart /L*v "{1}"' -f $msi, (Join-Path $work 'msi-install.log'))
-    $msiInstalled = $true
-    Test-Package $msiDir 'msi'
-} finally {
-    if ($msiInstalled) {
-        Invoke-CheckedProcess 'msiexec.exe' ('/x "{0}" /qn /norestart /L*v "{1}"' -f $msi, (Join-Path $work 'msi-uninstall.log'))
-    }
-}
-if ((Test-Path (Join-Path $msiDir 'DiskMap.exe')) -or
-    (Test-Path (Join-Path $msiDir 'diskmap-cli.exe'))) {
-    throw 'MSI 卸载残留程序 / MSI left installed executables'
-}
-Assert-PreservedData
-
 $portableDir = Join-Path $work 'portable unpack'
 Expand-Archive -LiteralPath (Join-Path $out "DiskMap-$Version-windows-x64-portable.zip") -DestinationPath $portableDir
 Test-Package $portableDir 'portable'
-$cliDir = Join-Path $work 'cli unpack'
-Expand-Archive -LiteralPath (Join-Path $out "diskmap-cli-$Version-windows-x64.zip") -DestinationPath $cliDir
-Test-Program (Join-Path $cliDir 'diskmap-cli.exe') 'standalone-cli'

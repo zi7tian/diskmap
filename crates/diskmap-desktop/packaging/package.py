@@ -1,4 +1,4 @@
-"""T10 的版本检查、打包暂存、产物整理和校验和。只使用 Python 标准库。"""
+"""版本检查、打包暂存、产物整理、校验和与发布说明。只使用 Python 标准库。"""
 
 import argparse
 import hashlib
@@ -20,11 +20,29 @@ PACKAGING = ROOT / "crates/diskmap-desktop/packaging"
 STAGE = ROOT / "target/packaging"
 OUT = STAGE / "out"
 RELEASE = ROOT / "target/release"
-TAURI_CLI_VERSION = "2.12.5"
-TAURI_BUNDLER_VERSION = "2.10.5"
-PLATFORMS = (
-    "windows-x64", "macos-arm64", "macos-x64", "linux-x64",
-)
+TAURI_CLI_VERSION = "2.13.1"
+TAURI_BUNDLER_VERSION = "2.11.1"
+# 各平台发布的安装包：Tauri 的包类型、Tauri 生成的扩展名、发布文件名的结尾。
+# 命令行程序 diskmap-cli 已包含在每个包里，不再单独发布。
+BUNDLES = {
+    "nsis": ("exe", "-setup.exe"),
+    "dmg": ("dmg", ".dmg"),
+    "deb": ("deb", ".deb"),
+    "rpm": ("rpm", ".rpm"),
+    "appimage": ("AppImage", ".AppImage"),
+}
+RELEASES = {
+    "windows-x64": ("nsis", "-portable.zip"),
+    "macos-arm64": ("dmg",),
+    "macos-x64": ("dmg",),
+    "linux-x64": ("deb", "rpm", "appimage", ".tar.gz"),
+}
+
+
+def release_names(version, platform):
+    """这个平台应当发布的全部文件名。"""
+    return [f"DiskMap-{version}-{platform}{BUNDLES[item][1] if item in BUNDLES else item}"
+            for item in RELEASES[platform]]
 
 
 def metadata():
@@ -62,7 +80,7 @@ def isolate():
         output.write(f"DISKMAP_CONFIG_DIR={base / 'config'}\n")
 
 
-def windows_templates(version):
+def windows_template():
     # cargo install --locked 下载的源码在 registry/src，生成物全部放 target。
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     source_pattern = f"registry/src/*/tauri-bundler-{TAURI_BUNDLER_VERSION}"
@@ -82,28 +100,11 @@ def windows_templates(version):
     )
     nsis_path = STAGE / "installer.nsi"
     nsis_path.write_text(nsis, encoding="utf-8")
-
-    wix = (source / "msi/main.wxs").read_text(encoding="utf-8")
-    # 上游会复用 NSIS 留下的 HKCU 路径，导致随后安装 MSI 落在当前用户目录。
-    # 保留 MSI 自己的命名 InstallDir 搜索，让 MSI 更新仍能复用自己的位置。
-    nsis_search = next(line for line in wix.splitlines() if '<RegistrySearch Id="PrevInstallDirNoName"' in line)
-    wix = replace_once(wix, nsis_search + "\n", "")
-    wix_path = STAGE / "main.wxs"
-    wix_path.write_text(wix, encoding="utf-8")
-
-    # Windows Installer 比较前三个数字。Tauri 默认转换会拒绝 alpha.1。
-    numeric_version = version.split("-", 1)[0].split("+", 1)[0]
-    numbers = [int(part) for part in numeric_version.split(".")]
-    if len(numbers) != 3 or any(n > limit for n, limit in zip(numbers, (255, 255, 65535))):
-        raise ValueError(f"MSI 版本超出范围 / MSI version out of range: {numeric_version}")
-    return {"bundle": {"windows": {
-        "nsis": {"template": str(nsis_path)},
-        "wix": {"template": str(wix_path), "version": numeric_version},
-    }}}
+    return {"bundle": {"windows": {"nsis": {"template": str(nsis_path)}}}}
 
 
 def prepare(target):
-    values = metadata()
+    metadata()
     host_info = subprocess.check_output(["rustc", "-vV"], text=True)
     host = re.search(r"^host: (.+)$", host_info, re.MULTILINE).group(1)
     if host != target:
@@ -112,7 +113,7 @@ def prepare(target):
     sidecars = STAGE / "sidecars"
     sidecars.mkdir(parents=True, exist_ok=True)
     shutil.copy2(RELEASE / f"diskmap-cli{suffix}", sidecars / f"diskmap-cli-{target}{suffix}")
-    config = windows_templates(values["version"]) if suffix else {}
+    config = windows_template() if suffix else {}
     (STAGE / "tauri.platform.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     # target 可能来自上一版本的 CI 缓存，发布目录每轮重新生成。
     if OUT.exists():
@@ -174,8 +175,6 @@ def collect(platform, bundles):
     OUT.mkdir(parents=True, exist_ok=True)
     suffix = ".exe" if platform == "windows-x64" else ""
     cli = {f"diskmap-cli{suffix}": RELEASE / f"diskmap-cli{suffix}", "LICENSE": ROOT / "LICENSE"}
-    cli_extension = "zip" if suffix else "tar.gz"
-    archive(OUT / f"diskmap-cli-{version}-{platform}.{cli_extension}", cli)
     if suffix:
         archive(OUT / f"DiskMap-{version}-{platform}-portable.zip", {
             f"DiskMap{suffix}": RELEASE / f"DiskMap{suffix}", **cli,
@@ -186,35 +185,25 @@ def collect(platform, bundles):
             "install-desktop.sh": PACKAGING / "install-desktop.sh",
             "diskmap.png": ROOT / "assets/icons/diskmap-512.png",
         })
-    formats = {
-        "nsis": ("exe", "-setup.exe"), "msi": ("msi", ".msi"),
-        "dmg": ("dmg", ".dmg"), "deb": ("deb", ".deb"),
-        "appimage": ("AppImage", ".AppImage"),
-    }
     for kind in bundles.split(","):
-        extension, ending = formats[kind]
+        extension, ending = BUNDLES[kind]
         source = bundle_file(kind, version, extension)
         destination = OUT / f"DiskMap-{version}-{platform}{ending}"
         if kind == "deb":
             normalize_deb(source, destination, version)
         else:
             shutil.copy2(source, destination)
-    for path in sorted(OUT.iterdir()):
-        print(path.relative_to(ROOT))
+    produced = sorted(path.name for path in OUT.iterdir())
+    if produced != sorted(release_names(version, platform)):
+        raise ValueError(f"产物与发布清单不符 / Artifacts differ from the release list: {produced}")
+    print("\n".join(produced))
 
 
 def checksums(directory):
     version = metadata()["version"]
     expected = {"diskmap-skill.zip"}
-    endings = {
-        "windows-x64": ("-setup.exe", ".msi", "-portable.zip"),
-        "macos-arm64": (".dmg",), "macos-x64": (".dmg",),
-        "linux-x64": (".AppImage", ".deb", ".tar.gz"),
-    }
-    for platform in PLATFORMS:
-        expected.update(f"DiskMap-{version}-{platform}{ending}" for ending in endings[platform])
-        extension = "zip" if platform == "windows-x64" else "tar.gz"
-        expected.add(f"diskmap-cli-{version}-{platform}.{extension}")
+    for platform in RELEASES:
+        expected.update(release_names(version, platform))
     actual = {p.name for p in directory.iterdir() if p.name != "SHA256SUMS.txt"}
     if actual != expected:
         raise ValueError(f"发布产物不完整 / Release artifact mismatch: missing={expected - actual}, extra={actual - expected}")
@@ -226,6 +215,17 @@ def checksums(directory):
     (directory / "SHA256SUMS.txt").write_text("".join(lines), encoding="utf-8")
 
 
+def notes(output):
+    """从 CHANGELOG.md 取出当前版本的一节作为发布说明；没有写说明就不能发布。"""
+    version = metadata()["version"]
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    section = re.search(rf"(?ms)^## {re.escape(version)}\b[^\n]*\n(.*?)(?=^## |\Z)", changelog)
+    if not section or not section.group(1).strip():
+        raise ValueError(f"CHANGELOG.md 里没有 {version} 的说明 / CHANGELOG.md has no entry for {version}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(section.group(1).strip() + "\n", encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -234,10 +234,12 @@ def main():
     preparation = commands.add_parser("prepare")
     preparation.add_argument("--target", required=True)
     collection = commands.add_parser("collect")
-    collection.add_argument("--platform", choices=PLATFORMS, required=True)
+    collection.add_argument("--platform", choices=RELEASES, required=True)
     collection.add_argument("--bundles", required=True)
     checksum = commands.add_parser("checksums")
     checksum.add_argument("--directory", type=Path, default=OUT)
+    release_notes = commands.add_parser("notes")
+    release_notes.add_argument("--output", type=Path, default=STAGE / "notes.md")
     args = parser.parse_args()
     if args.command == "metadata":
         values = metadata()
@@ -252,6 +254,8 @@ def main():
         prepare(args.target)
     elif args.command == "collect":
         collect(args.platform, args.bundles)
+    elif args.command == "notes":
+        notes(args.output.resolve())
     else:
         checksums(args.directory.resolve())
 
