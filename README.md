@@ -16,8 +16,9 @@
 
 </div>
 
-方框越大，占的空间越多；方框套方框，就是文件夹套文件夹。双击进去，右键返回。
-支持 Windows、macOS 和 Linux，界面有中文和英文。**DiskMap 只读取磁盘，不会删除或修改任何文件。**
+<br>
+
+方框越大，占的空间越多；方框套方框，就是文件夹套文件夹。双击进去，右键返回。支持 Windows、macOS 和 Linux，界面有中文和英文。**DiskMap 只读取磁盘，不会删除或修改任何文件。**
 
 ## 颜色告诉你能不能删
 
@@ -32,8 +33,7 @@
 | <img src="assets/colors/agent.svg" width="14"> | AI 助手 | 对话记录、记忆、工作副本、本地模型 | 确认不用了再删 |
 | <img src="assets/colors/other.svg" width="14"> | 其他/应用数据 | 软件自己的数据库和存档 | 在对应软件里管理 |
 
-点一个方框，会看到它为什么属于这一类、归哪个软件、谁正在用它，以及该怎么处理。
-拿不准的内容不会标成绿色：备份文件、个人文件夹里的日志、混有模型的缓存文件夹，都会提醒你先看一眼。
+点一个方框，会看到它为什么属于这一类、归哪个软件、谁正在用它，以及该怎么处理。拿不准的内容不会标成绿色：备份文件、个人文件夹里的日志、混有模型的缓存文件夹，都会提醒你先看一眼。
 
 <details>
 <summary>各系统里每种颜色对应的位置</summary>
@@ -58,15 +58,13 @@
   <img src="assets/screenshots/agents-zh-light.webp" width="320" align="right" alt="AI 助手留下的文件：Ollama 24.4 GB，Cursor 18.9 GB，Claude Code 12.5 GB，其中临时工作区可清理">
 </picture>
 
-AI 编程工具会在好几个地方留下文件：对话记录在主目录，临时工作区在 Temp，聊天数据库藏在 AppData 里，
-看起来都像普通缓存。DiskMap 能认出 40 多种工具，按工具合计，再按用途分开：
+AI 编程工具会在好几个地方留下文件：对话记录在主目录，临时工作区在 Temp，聊天数据库藏在 AppData 里，看起来都像普通缓存。DiskMap 能认出 40 多种工具，按工具合计，再按用途分开：
 
 - **可以清理**：缓存、日志、任务结束后的临时工作区。
 - **先看一眼**：对话记录、记忆和技能、工作副本。删掉就找不回来，工作副本里还可能有没提交的改动。
 - **可以重新下载**：Ollama、LM Studio、Hugging Face 等下载的模型。
 
-地图上带 ✦ 的文件夹就是它们。能识别 Claude Code、Codex、Cursor、GitHub Copilot、Gemini CLI、Windsurf、
-Trae、Kiro、Cline、OpenCode、Qwen Code、Kimi Code、ComfyUI 等。
+地图上带 ✦ 的文件夹就是它们。能识别 Claude Code、Codex、Cursor、GitHub Copilot、Gemini CLI、Windsurf、Trae、Kiro、Cline、OpenCode、Qwen Code、Kimi Code、ComfyUI 等。
 
 <br clear="right">
 
@@ -74,8 +72,7 @@ Trae、Kiro、Cline、OpenCode、Qwen Code、Kimi Code、ComfyUI 等。
 
 <img src="assets/screenshots/themes-zh.webp" width="100%" alt="同一张磁盘地图的七套主题：素白、樱、山野、蓝图、深海、墨黑、霓虹">
 
-默认跟随系统的深浅色，在右上角的调色盘里更换。换主题不会改变颜色的含义，
-每套主题的八种颜色也都按红绿色觉异常的情况核对过，互相分得清。动画可以关闭。
+默认跟随系统的深浅色，在右上角的调色盘里更换。换主题不会改变颜色的含义，每套主题的八种颜色也都按红绿色觉异常的情况核对过，互相分得清。动画可以关闭。
 
 ## 下载
 
@@ -97,8 +94,7 @@ Trae、Kiro、Cline、OpenCode、Qwen Code、Kimi Code、ComfyUI 等。
 
 - **Windows** 提示“已保护你的电脑”时，点“更多信息 → 仍要运行”。界面需要 WebView2，Windows 11 已自带。
 - **macOS** 的应用没有经过 Apple 公证，在“系统设置 → 隐私与安全性”里点“仍要打开”。界面还没有在真机上完整试用过，遇到问题欢迎反馈。
-- **Linux** 需要 glibc 2.35 或更新版本。AppImage 需要 FUSE 2，没有时加参数 `--appimage-extract-and-run` 运行。
-  tar.gz 需要 WebKitGTK 4.1：Debian/Ubuntu 是 `libwebkit2gtk-4.1-0`，Fedora 是 `webkit2gtk4.1`，Arch 是 `webkit2gtk-4.1`。
+- **Linux** 需要 glibc 2.35 或更新版本。AppImage 需要 FUSE 2，没有时加参数 `--appimage-extract-and-run` 运行。tar.gz 需要 WebKitGTK 4.1：Debian/Ubuntu 是 `libwebkit2gtk-4.1-0`，Fedora 是 `webkit2gtk4.1`，Arch 是 `webkit2gtk-4.1`。
 - 在 Windows 上以管理员身份运行，扫描整个 NTFS 磁盘时会直接读取文件表（MFT），速度更快，也能看到受保护的文件夹。
 - 用 2.0 的 MSI 安装过的，请先在“设置 → 应用”里卸载，再安装新版。设置和保存的扫描结果会保留。
 
@@ -106,8 +102,7 @@ Trae、Kiro、Cline、OpenCode、Qwen Code、Kimi Code、ComfyUI 等。
 
 ## 让 AI 帮你分析
 
-DiskMap 自带 MCP 服务，接入后可以直接问 Claude、Codex 或 Cursor：“C 盘满了，哪些能删？”
-AI 看到的分类和建议与你在窗口里看到的相同，也能在窗口里把它说的文件指给你看。
+DiskMap 自带 MCP 服务，接入后可以直接问 Claude、Codex 或 Cursor：“C 盘满了，哪些能删？” AI 看到的分类和建议与你在窗口里看到的相同，也能在窗口里把它说的文件指给你看。
 
 点窗口右上角的 **AI 接入**，复制已经填好路径的配置即可。以 Claude Code 为例：
 
@@ -133,9 +128,7 @@ claude mcp add --scope user diskmap -- /path/to/DiskMap mcp
 
 </details>
 
-另有一份[技能包](skills/diskmap/SKILL.md)，教 AI 怎样分析和给出清理建议。
-Claude Code 用户把 `skills/diskmap/` 复制到 `~/.claude/skills/` 即可，其他平台可下载发布页的 `diskmap-skill.zip`。
-[各客户端的接入方法](skills/diskmap/references/setup.md)
+另有一份[技能包](skills/diskmap/SKILL.md)，教 AI 怎样分析和给出清理建议。Claude Code 用户把 `skills/diskmap/` 复制到 `~/.claude/skills/` 即可，其他平台可下载发布页的 `diskmap-skill.zip`。[各客户端的接入方法](skills/diskmap/references/setup.md)
 
 ## 命令行
 
@@ -155,9 +148,7 @@ cargo build --release -p diskmap-cli -p diskmap-desktop
 ./target/release/DiskMap
 ```
 
-提交前运行 `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings` 和 `cargo test --workspace`。
-修改界面时，`cargo run --release -p diskmap-core --features server --example demo` 会打开一个虚构的磁盘，
-本页的图片都来自它，不含任何真实数据。Python 写的 1.3 版保留在 [legacy/](legacy)。
+提交前运行 `cargo fmt --all`、`cargo clippy --workspace --all-targets -- -D warnings` 和 `cargo test --workspace`。修改界面时，`cargo run --release -p diskmap-core --features server --example demo` 会打开一个虚构的磁盘，本页的图片都来自它，不含任何真实数据。Python 写的 1.3 版保留在 [legacy/](legacy)。
 
 ## 许可证
 

@@ -16,9 +16,9 @@
 
 </div>
 
-Bigger boxes take more space, and a box inside a box is a folder inside a folder. Double-click to go in,
-right-click to go back. DiskMap runs on Windows, macOS and Linux, in English and Chinese.
-**It only reads the disk and never deletes or changes a file.**
+<br>
+
+Bigger boxes take more space, and a box inside a box is a folder inside a folder. Double-click to go in, right-click to go back. DiskMap runs on Windows, macOS and Linux, in English and Chinese. **It only reads the disk and never deletes or changes a file.**
 
 ## Colors tell you what can go
 
@@ -33,9 +33,7 @@ right-click to go back. DiskMap runs on Windows, macOS and Linux, in English and
 | <img src="assets/colors/agent.svg" width="14"> | AI agents | Conversations, memory, working copies, local models | Only when no longer needed |
 | <img src="assets/colors/other.svg" width="14"> | App data / other | Databases and saved data of your apps | Manage it in the app |
 
-Click a box to see why it is in that category, which app owns it, which program is using it and what to do about it.
-Anything doubtful is not shown as green: backups, logs in personal folders and cache folders that also hold models
-come with a note to look inside first.
+Click a box to see why it is in that category, which app owns it, which program is using it and what to do about it. Anything doubtful is not shown as green: backups, logs in personal folders and cache folders that also hold models come with a note to look inside first.
 
 <details>
 <summary>What each color covers on each system</summary>
@@ -60,17 +58,13 @@ come with a note to look inside first.
   <img src="assets/screenshots/agents-en-light.webp" width="320" align="right" alt="Left by AI agents: Ollama 24.4 GB, Cursor 18.9 GB, Claude Code 12.5 GB with a temporary workspace that can be cleaned">
 </picture>
 
-AI coding tools leave files in many places: conversations in the home folder, workspaces in Temp, chat databases
-deep inside AppData. They all look like ordinary caches. DiskMap recognizes more than 40 tools, adds them up per tool
-and splits the total by purpose:
+AI coding tools leave files in many places: conversations in the home folder, workspaces in Temp, chat databases deep inside AppData. They all look like ordinary caches. DiskMap recognizes more than 40 tools, adds them up per tool and splits the total by purpose:
 
 - **Safe to clean:** caches, logs and the workspaces of finished tasks.
-- **Look first:** conversations, memory, skills and working copies. They cannot be recovered, and working copies may
-  hold uncommitted changes.
+- **Look first:** conversations, memory, skills and working copies. They cannot be recovered, and working copies may hold uncommitted changes.
 - **Can be downloaded again:** models from Ollama, LM Studio, Hugging Face and others.
 
-Folders marked ✦ on the map belong to them. Recognized tools include Claude Code, Codex, Cursor, GitHub Copilot,
-Gemini CLI, Windsurf, Trae, Kiro, Cline, OpenCode, Qwen Code, Kimi Code and ComfyUI.
+Folders marked ✦ on the map belong to them. Recognized tools include Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI, Windsurf, Trae, Kiro, Cline, OpenCode, Qwen Code, Kimi Code and ComfyUI.
 
 <br clear="right">
 
@@ -78,9 +72,7 @@ Gemini CLI, Windsurf, Trae, Kiro, Cline, OpenCode, Qwen Code, Kimi Code and Comf
 
 <img src="assets/screenshots/themes-en.webp" width="100%" alt="One disk map in seven themes: Paper, Sakura, Terrain, Blueprint, Midnight, Ink and Neon">
 
-DiskMap follows the light or dark mode of your system until you pick a theme from the palette in the top right corner.
-A theme never changes what a color means, and the eight colors of every theme were checked to stay distinguishable
-with red-green color blindness. Animations can be turned off.
+DiskMap follows the light or dark mode of your system until you pick a theme from the palette in the top right corner. A theme never changes what a color means, and the eight colors of every theme were checked to stay distinguishable with red-green color blindness. Animations can be turned off.
 
 ## Download
 
@@ -100,27 +92,19 @@ Get the file for your system from the **[latest release](https://github.com/zi7t
 <details>
 <summary>Opening it for the first time</summary>
 
-- **Windows** may say it protected your PC: choose “More info”, then “Run anyway”. The window needs WebView2, which
-  Windows 11 already includes.
-- **macOS** builds are not notarized by Apple: choose “Open Anyway” in System Settings → Privacy & Security.
-  The interface has not been fully tried on a real Mac yet, so reports are welcome.
-- **Linux** needs glibc 2.35 or newer. The AppImage needs FUSE 2; without it, run it with
-  `--appimage-extract-and-run`. The tar.gz needs WebKitGTK 4.1: `libwebkit2gtk-4.1-0` on Debian and Ubuntu,
-  `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch.
-- When run as administrator on Windows, scanning a whole NTFS drive reads its file table (MFT) directly. This is
-  faster and includes protected folders.
-- If you installed 2.0 from the MSI, uninstall it in Settings → Apps before installing this version. Your settings and
-  saved scans are kept.
+- **Windows** may say it protected your PC: choose “More info”, then “Run anyway”. The window needs WebView2, which Windows 11 already includes.
+- **macOS** builds are not notarized by Apple: choose “Open Anyway” in System Settings → Privacy & Security. The interface has not been fully tried on a real Mac yet, so reports are welcome.
+- **Linux** needs glibc 2.35 or newer. The AppImage needs FUSE 2; without it, run it with `--appimage-extract-and-run`. The tar.gz needs WebKitGTK 4.1: `libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora, `webkit2gtk-4.1` on Arch.
+- When run as administrator on Windows, scanning a whole NTFS drive reads its file table (MFT) directly. This is faster and includes protected folders.
+- If you installed 2.0 from the MSI, uninstall it in Settings → Apps before installing this version. Your settings and saved scans are kept.
 
 </details>
 
 ## Let an AI help
 
-DiskMap includes an MCP server. Once connected, you can ask Claude, Codex or Cursor “My disk is full, what can I
-delete?” The AI sees the same categories and advice as you do, and can point at files in the DiskMap window.
+DiskMap includes an MCP server. Once connected, you can ask Claude, Codex or Cursor “My disk is full, what can I delete?” The AI sees the same categories and advice as you do, and can point at files in the DiskMap window.
 
-Click **AI access** in the top right corner and copy the configuration, which already contains the right path.
-For Claude Code:
+Click **AI access** in the top right corner and copy the configuration, which already contains the right path. For Claude Code:
 
 ```bash
 claude mcp add --scope user diskmap -- /path/to/DiskMap mcp
@@ -144,9 +128,7 @@ claude mcp add --scope user diskmap -- /path/to/DiskMap mcp
 
 </details>
 
-A [skill](skills/diskmap/SKILL.md) teaches the AI how to analyze a disk and suggest a cleanup. For Claude Code, copy
-`skills/diskmap/` into `~/.claude/skills/`; for other platforms, download `diskmap-skill.zip` from the release.
-[Setup for each client](skills/diskmap/references/setup.md)
+A [skill](skills/diskmap/SKILL.md) teaches the AI how to analyze a disk and suggest a cleanup. For Claude Code, copy `skills/diskmap/` into `~/.claude/skills/`; for other platforms, download `diskmap-skill.zip` from the release. [Setup for each client](skills/diskmap/references/setup.md)
 
 ## Command line
 
@@ -166,10 +148,7 @@ cargo build --release -p diskmap-cli -p diskmap-desktop
 ./target/release/DiskMap
 ```
 
-Before submitting a change, run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and
-`cargo test --workspace`. When working on the interface,
-`cargo run --release -p diskmap-core --features server --example demo` opens a made-up disk. All images on this page
-come from it and contain no real data. Version 1.3, written in Python, is kept in [legacy/](legacy).
+Before submitting a change, run `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. When working on the interface, `cargo run --release -p diskmap-core --features server --example demo` opens a made-up disk. All images on this page come from it and contain no real data. Version 1.3, written in Python, is kept in [legacy/](legacy).
 
 ## License
 

@@ -4,18 +4,16 @@
 
 ### 认得出 AI 助手留下的文件
 
-- 新增粉色的“AI 助手”类别，地图上用 ✦ 标出。能识别 Claude Code、Codex、Cursor 等 40 多种工具，
-  已经停止服务的工具会注明。
-- 右侧新增“AI 助手留下的文件”：按工具合计，展开后分成对话记录、记忆、工作副本、模型、缓存等，
-  可以直接跳到所在位置，并标明哪些能清理。
+- 新增粉色的“AI 助手”类别，地图上用 ✦ 标出。能识别 Claude Code、Codex、Cursor 等 40 多种工具，已经停止服务的工具会注明。
+- 右侧新增“AI 助手留下的文件”：按工具合计，展开后分成对话记录、记忆、工作副本、模型、缓存等，可以直接跳到所在位置，并标明哪些能清理。
 - 新增 MCP 工具 `diskmap_agents`，命令行报告也多了这一节。
 
 ### 分类更细，也更谨慎
 
 - 系统盘以外的磁盘不再整盘显示为“其他”，会区分个人文件、程序、游戏、缓存和系统文件夹。
 - 认识更多应用缓存、日志、设置文件和构建缓存；详情里会显示文件类型和所属程序。
-- 不再把可能是唯一一份的内容说成可以清理：备份文件、个人文件夹里的日志、盘根目录的 Temp、
-  `Windows.old` 里的个人文件、浏览器数据库的 `.log` 文件。
+- 不再把可能是唯一一份的内容说成可以清理：备份文件、个人文件夹里的日志、盘根目录的 Temp、`Windows.old` 里的个人文件、浏览器数据库的 `.log` 文件。
+- 以前版本保存的扫描结果，打开时会按新规则重新分类，不用重新扫描。
 - 缓存文件夹里混有模型、设置等内容时，不再建议整个删除，可清理的空间也只计算真正的缓存。
 
 ### 界面
@@ -37,11 +35,7 @@
 
 ---
 
-**English summary.** DiskMap now recognizes the files left behind by more than 40 AI tools, such as Claude Code, Codex
-and Cursor, marks them in pink and shows how much each tool takes and what can be cleaned. Drives other than the system
-drive are no longer shown as one grey block. Backups, logs in personal folders and mixed cache folders are no longer
-suggested for cleanup. There are seven themes and new animations, both of which can be changed or turned off.
-Linux gets an rpm package; the MSI and the separate CLI archives are gone, since every package includes `diskmap-cli`.
+**English summary.** DiskMap now recognizes the files left behind by more than 40 AI tools, such as Claude Code, Codex and Cursor, marks them in pink and shows how much each tool takes and what can be cleaned. Drives other than the system drive are no longer shown as one grey block. Backups, logs in personal folders and mixed cache folders are no longer suggested for cleanup. There are seven themes and new animations, both of which can be changed or turned off. Linux gets an rpm package; the MSI and the separate CLI archives are gone, since every package includes `diskmap-cli`.
 
 ## 2.0.0
 
