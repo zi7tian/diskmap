@@ -61,7 +61,7 @@ fn tree_fields_totals_small_items_and_packages() {
             true,
         )
         .unwrap();
-    assert_eq!(value["totals"], json!([0, 1000, 0, 0, 10000, 1, 0]));
+    assert_eq!(value["totals"], json!([0, 1000, 0, 0, 10000, 1, 0, 0]));
     assert_eq!(value["tree"]["r"], 1);
     assert_eq!(
         value["tree"]["ch"],
@@ -594,7 +594,7 @@ fn windows_distinct_surrogate_paths_keep_their_own_running_sizes() {
         let value = cache
             .tree(&index, proc.snapshot(), root, 0.0, None, finished)
             .unwrap();
-        assert_eq!(value["totals"], json!([0, 200, 0, 0, 0, 0, 0]));
+        assert_eq!(value["totals"], json!([0, 200, 0, 0, 0, 0, 0, 0]));
     }
     let mut map = ProcessMap::default();
     map.insert(42, Usage::new("editor", Kind::Open));
@@ -602,7 +602,7 @@ fn windows_distinct_surrogate_paths_keep_their_own_running_sizes() {
     let value = cache
         .tree(&index, proc.snapshot(), root, 0.0, None, true)
         .unwrap();
-    assert_eq!(value["totals"], json!([0, 77, 0, 0, 0, 0, 123]));
+    assert_eq!(value["totals"], json!([0, 77, 0, 0, 0, 0, 123, 0]));
 }
 
 fn compare_reference(

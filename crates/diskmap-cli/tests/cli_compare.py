@@ -138,13 +138,13 @@ class Window(Process):
 
     def view(self, root, missing=False):
         self.request("/api/ui-state", {"view": str(root / ("missing" if missing else "proj")),
-                                      "selected": str(root / "proj/Build.log"), "pinned": "cache"})
+                                      "selected": str(root / "proj/Build.part"), "pinned": "cache"})
 
 
 def make_tree(root):
     # 大小均不同，避免旧版枚举顺序与新版按名字排序引起平局。
     sizes = {"docs/Report.pdf": 400_001, "proj/cache/blob.bin": 2_500_003,
-             "proj/__pycache__/m.pyc": 1_200_005, "proj/Build.log": 1_100_007,
+             "proj/__pycache__/m.pyc": 1_200_005, "proj/Build.part": 1_100_007,
              "proj/main.py": 3_009, "中文 空格.txt": 41_011, "empty/zero": 0}
     for relative, size in sizes.items():
         path = root / relative

@@ -133,6 +133,7 @@ pub(super) fn markdown(report: &Value, apparent: bool) -> String {
             value(&entry["category_label"]),
         ));
     }
+    agents(&mut lines, &report["agents"]);
     lines.extend([
         String::new(),
         Text::new("## 可清理候选", "## Cleanup candidates").to_string(),
@@ -184,6 +185,49 @@ pub(super) fn markdown(report: &Value, apparent: bool) -> String {
         .to_string(),
     );
     lines.join("\n") + "\n"
+}
+
+/// AI 工具留下的文件；报告里没有这一节时什么都不加。
+fn agents(lines: &mut Vec<String>, report: &Value) {
+    let tools = array(&report["tools"]);
+    if tools.is_empty() {
+        return;
+    }
+    let (size, percent) = (value(&report["size"]), value(&report["percent"]));
+    lines.extend([
+        String::new(),
+        Text::new("## AI 助手留下的文件", "## Files left by AI agents").to_string(),
+        String::new(),
+        Text::owned(
+            format!("共 **{size}**，占 {percent}%。"),
+            format!("**{size}** in total, {percent}%."),
+        )
+        .to_string(),
+        String::new(),
+        Text::new(
+            "| 工具 | 大小 | 可清理 | 主要内容 | 位置 |",
+            "| Tool | Size | Cleanable | Mostly | Location |",
+        )
+        .to_string(),
+        "|---|---:|---:|---|---|".into(),
+    ]);
+    for tool in tools {
+        let parts = array(&tool["parts"]);
+        let mostly = parts
+            .iter()
+            .take(2)
+            .map(|part| format!("{} {}", value(&part["label"]), value(&part["size"])))
+            .collect::<Vec<_>>()
+            .join(Text::new("、", ", ").text());
+        let path = parts.first().map(|part| value(&part["path"]));
+        lines.push(format!(
+            "| {} | {} | {} | {mostly} | `{}` |",
+            value(&tool["name"]),
+            value(&tool["size"]),
+            value(&tool["cleanable_size"]),
+            path.unwrap_or_default(),
+        ));
+    }
 }
 
 fn array(value: &Value) -> &[Value] {

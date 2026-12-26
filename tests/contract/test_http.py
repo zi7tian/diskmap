@@ -11,7 +11,7 @@ import sys
 import unittest
 
 from assertions import LABELS, NO_SCAN, NO_VIEW, ContractAssertions
-from support import (CATEGORIES, LANGUAGES, MISSING, OS_NAME, REPO, TOKEN, Workspace, allocated_sizes,
+from support import (CATEGORIES, IS_RUST, LANGUAGES, MISSING, OS_NAME, REPO, TOKEN, Workspace, allocated_sizes,
                      current_process_name, human, legacy_windows_proc_skip_reason, url, write)
 
 
@@ -79,6 +79,7 @@ class HttpContract(ContractAssertions, unittest.TestCase):
             self.assertEqual(response.headers["referrer-policy"], "no-referrer")
             self.assertEqual(response.headers["cache-control"], "no-store")
         types = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
+                 "motion.js": "text/javascript; charset=utf-8", "themes.js": "text/javascript; charset=utf-8",
                  "style.css": "text/css; charset=utf-8", "favicon.png": "image/png"}
         for filename, content_type in types.items():
             response = self.s.request("/static/" + filename,
@@ -103,7 +104,10 @@ class HttpContract(ContractAssertions, unittest.TestCase):
                 self.assertNotIn(b"\\u7cfb", response.raw)
             data = response.data
             self.assertEqual(set(data), {"classes", "home", "disks", "os", "sep", "system_root", "admin",
-                                         "version", "agent", "lang"})
+                                         "version", "agent", "lang"} | ({"agents"} if IS_RUST else set()))
+            for tool in data.get("agents", ()):
+                self.assertEqual(set(tool), {"key", "name", "retired"})
+                self.assertTrue(tool["key"] and tool["name"])
             self.assertEqual(data["lang"], language)
             self.assertEqual(data["os"], OS_NAME)
             self.assertEqual(data["sep"], os.sep)
@@ -112,7 +116,7 @@ class HttpContract(ContractAssertions, unittest.TestCase):
             self.assertIsInstance(data["admin"], bool)
             self.assertIsInstance(data["version"], str)
             self.assertTrue(data["version"])
-            self.assertEqual(len(data["classes"]), 7)
+            self.assertEqual(len(data["classes"]), len(CATEGORIES))
             for index, entry in enumerate(data["classes"]):
                 self.assertEqual(set(entry), {"id", "key", "label", "desc"})
                 self.assertEqual((entry["id"], entry["key"], entry["label"]),
@@ -155,7 +159,8 @@ class HttpContract(ContractAssertions, unittest.TestCase):
                     self.assertEqual(set(data), {"path", "root", "state", "totals", "tree"})
                     self.assertEqual((data["path"], data["root"], data["state"]),
                                      (str(self.f.path(relative)), str(self.f.root), "done"))
-                    self.assertEqual(data["totals"], [0, 0, 0, 0, 0, self.f.size(relative), 0])
+                    self.assertEqual(data["totals"], [self.f.size(relative) if key == "cache" else 0
+                                                      for key in CATEGORIES])
                     threshold = max(1, int(self.f.size(relative) * min(max(fraction, 1e-6), 0.05)))
                     self.check_tree(data["tree"], relative, threshold)
         self.assertEqual(self.s.get("/api/tree", frac=0)["tree"], self.s.get("/api/tree", frac=1e-6)["tree"])
@@ -284,7 +289,7 @@ class HttpContract(ContractAssertions, unittest.TestCase):
         self.error("/api/agent/show", 500, dict_error, {"path": str(self.f.root), "note": {"x": 1}})
 
     def test_ui_state_show_and_bye(self):
-        selected = self.f.path("proj/Build.log")
+        selected = self.f.path("proj/Build.part")
         for language in LANGUAGES:
             self.assertEqual(self.s.json("/api/ui-state", {"view": str(self.f.path("proj")),
                                                             "selected": str(selected), "pinned": "cache"}), {"ok": True})
@@ -295,7 +300,7 @@ class HttpContract(ContractAssertions, unittest.TestCase):
                              (str(self.f.path("proj")), str(selected), "cache"))
             self.assert_number(view["updated_seconds_ago"])
             self.assert_summary(view["view_summary"], self.f, "proj", language=language, top=5)
-            self.assert_explain_file(view["selected_detail"], self.f, "proj/Build.log", language=language)
+            self.assert_explain_file(view["selected_detail"], self.f, "proj/Build.part", language=language)
             before = self.s.json("/api/status")["command"]
             note = "中文🙂" * 100
             shown = self.s.json("/api/agent/show", {"path": str(selected), "note": note}, language=language)
@@ -327,6 +332,17 @@ class HttpContract(ContractAssertions, unittest.TestCase):
         self.error("/api/settings", 400, "unsupported language: xx", {"lang": "xx"})
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"lang": "en"})
         self.assertEqual(self.s.request("/api/settings", {}).data, {"lang": "en"})
+        if IS_RUST:
+            chosen = {"theme": "sakura", "motion": "off", "background": "#fff7f9"}
+            self.assertEqual(self.s.request("/api/settings", chosen).data, {"lang": "en"} | chosen)
+            self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"lang": "en"} | chosen)
+            page = self.s.request("/?t=" + TOKEN, headers={"X-DiskMap-Token": None}).raw
+            self.assertIn(b'"sakura"', page)
+            self.assertNotIn(b"__DISKMAP_THEME__", page)
+            for field, value in (("theme", "</script>"), ("motion", "sometimes"), ("background", "red")):
+                self.error("/api/settings", 400, f"invalid {field}", {field: value})
+            self.assertEqual(json.loads(settings.read_text(encoding="utf-8")), {"lang": "en"} | chosen)
+            settings.write_text('{"lang": "en"}', encoding="utf-8")
         # 新进程从同一份临时配置读设置；再单独核对 env 和 CLI 的更高优先级。
         self.s.request("/api/settings", {"lang": "zh"})
         self.addCleanup(lambda: self.s.request("/api/settings", {"lang": "en"}))

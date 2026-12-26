@@ -83,13 +83,13 @@ fn make_tree(root: &Path) {
         ("docs/Report.pdf", 400_000),
         ("proj/cache/blob.bin", 2_500_000),
         ("proj/__pycache__/m.pyc", 1_200_000),
-        ("proj/Build.log", 1_100_000),
+        ("proj/Build.part", 1_100_000),
         ("proj/main.py", 3_000),
     ] {
         write(&fixture_path(&root.join("basic"), name), size);
     }
     for i in 0..165 {
-        let extension = if i == 0 { "data" } else { "log" };
+        let extension = if i == 0 { "data" } else { "part" };
         write(
             &root.join("dense").join(format!("f{i:03}.{extension}")),
             1000 + i,
@@ -159,11 +159,11 @@ fn source(root: &Path, busy: bool) -> FakeSource {
         let raw = if root.ends_with("dense") {
             vec![
                 (root.join("f000.data"), slot),
-                (root.join("f160.log"), solo),
+                (root.join("f160.part"), solo),
             ]
         } else {
             vec![
-                (fixture_path(root, "proj/Build.log"), slot),
+                (fixture_path(root, "proj/Build.part"), slot),
                 (fixture_path(root, "docs/Report.pdf"), solo),
             ]
         };
@@ -224,7 +224,7 @@ fn basic_extras(source: &mut FakeSource, root: &Path) -> Value {
     let proj = root.join("proj");
     let mut result = json!({
         "explain_file":value(analysis::explain(source,&doc)),
-        "explain_used":value(analysis::explain(source,&fixture_path(root,"proj/Build.log"))),
+        "explain_used":value(analysis::explain(source,&fixture_path(root,"proj/Build.part"))),
         "explain_dir":value(analysis::explain(source,&proj)),
         "list_file":value(analysis::list_dir(source,Some(&doc),50)),
         "cleanup_cache_root":value(analysis::cleanup(source,Some(&fixture_path(root,"proj/cache")),30,0)),
@@ -233,7 +233,7 @@ fn basic_extras(source: &mut FakeSource, root: &Path) -> Value {
     source.state.last_seen = NOW;
     source.state.ui_state = Some(UiState {
         view: Some(proj),
-        selected: Some(fixture_path(root, "proj/Build.log")),
+        selected: Some(fixture_path(root, "proj/Build.part")),
         pinned: json!("cache"),
         time: NOW - 2.25,
     });
@@ -417,7 +417,7 @@ fn legacy_agent_analysis_semantics() {
         .iter()
         .map(|item| item["path"].as_str().unwrap().to_owned())
         .collect();
-    let mut expected: Vec<_> = ["proj/cache", "proj/__pycache__", "proj/Build.log"]
+    let mut expected: Vec<_> = ["proj/cache", "proj/__pycache__", "proj/Build.part"]
         .map(|p| fixture_path(&root, p).to_str().unwrap().to_owned())
         .into();
     paths.sort();
@@ -738,7 +738,7 @@ fn python_input_timeout_and_panic_reap_children() {
 fn matches_legacy_in_both_languages() {
     let tmp = TempDir::new();
     make_tree(&tmp.0);
-    let actual = collect(&tmp.0);
+    let mut actual = collect(&tmp.0);
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/analysis_compare.py");
     let Some(mut command) = python_command() else {
         return;
@@ -762,6 +762,8 @@ fn matches_legacy_in_both_languages() {
     );
     let stdout = std::str::from_utf8(&output.stdout).expect("Python 对照必须输出 UTF-8");
     let mut expected: Value = serde_json::from_str(stdout).expect("Python 应返回 JSON");
+    strip_additions(&mut actual);
+    adapt_mixed_group(&mut expected);
     let known_paths = adapt_proc_paths(&actual, &mut expected, cfg!(windows));
     if let Some(diff) = difference(&actual, &expected, "$") {
         panic!("分析结果与旧版不一致：{diff}");
@@ -769,6 +771,55 @@ fn matches_legacy_in_both_languages() {
     println!(
         "T06：中英各 7 个数据场景；Windows procinfo路径已知差异 {known_paths} 个字段（仅in_use.largest[*].path），其余字段全部一致。"
     );
+}
+
+/// `dense` 里合并的小文件混有一个 1000 字节的个人文件。旧版把整块都算进可清理的空间，
+/// 2.1 按每个文件的类别统计；合并项本身的大小不变。
+fn adapt_mixed_group(expected: &mut Value) {
+    fn fix(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if map.get("reclaimable_bytes") == Some(&json!(178_530)) {
+                    map.insert("reclaimable_bytes".into(), json!(177_530));
+                    map.insert("reclaimable_size".into(), json!("173 KB"));
+                }
+                map.values_mut().for_each(fix);
+            }
+            Value::Array(items) => items.iter_mut().for_each(fix),
+            Value::String(text) => {
+                *text = text
+                    .replace("约 **174 KB**", "约 **173 KB**")
+                    .replace("about **174 KB**", "about **173 KB**");
+            }
+            _ => {}
+        }
+    }
+    for language in ["zh", "en"] {
+        fix(&mut expected[language]["dense"]);
+    }
+}
+
+/// 去掉 2.1 新增的内容：详情里的文件类型和所属程序、未知类别提示里的新类别，以及没下完的文件改用的说明。
+/// 其余字段必须与旧版相同。
+fn strip_additions(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("file_type");
+            map.remove("app");
+            map.values_mut().for_each(strip_additions);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_additions),
+        Value::String(text) if text.ends_with("cache, other, agent") => {
+            text.truncate(text.len() - ", agent".len());
+        }
+        Value::String(text) => {
+            // 报告的表格里也有同样的说明
+            *text = text
+                .replace("没有下载完的文件", "日志/临时/备份类文件")
+                .replace("Incomplete download", "Log, temporary or backup file");
+        }
+        _ => {}
+    }
 }
 
 /// Windows 的应用执行别名可能返回 9009；可启动不等于可运行 Python。

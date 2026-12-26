@@ -5,7 +5,7 @@ import time
 import unittest
 
 from assertions import NO_VIEW, ContractAssertions
-from support import CATEGORIES, LANGUAGES, PROTOCOLS, Workspace
+from support import CATEGORIES, IS_RUST, LANGUAGES, PROTOCOLS, Workspace
 
 
 TOOL_SPECS = {
@@ -17,14 +17,15 @@ TOOL_SPECS = {
     "diskmap_explain": (("path",), ("path",), {}),
     "diskmap_cleanup": (("path", "limit", "min_mb"), (), {"limit": 30, "min_mb": 1}),
     "diskmap_largest_files": (("path", "limit", "category"), (), {"limit": 20}),
+    **({"diskmap_agents": (("path",), (), {})} if IS_RUST else {}),
     "diskmap_user_view": ((), (), {}),
     "diskmap_show": (("path", "note"), ("path",), {}),
 }
 TITLES = {
     "en": ("DiskMap status", "Scan disk", "Usage overview", "List folder", "Explain item", "Reclaimable space",
-           "Largest files", "What the user is viewing", "Show in window"),
+           "Largest files", *(("AI tool usage",) if IS_RUST else ()), "What the user is viewing", "Show in window"),
     "zh": ("DiskMap 状态", "扫描磁盘", "占用概览", "列出子项", "解释项目", "可清理空间",
-           "最大的文件", "用户正在看什么", "在窗口中指给用户看"),
+           "最大的文件", *(("AI 工具占用",) if IS_RUST else ()), "用户正在看什么", "在窗口中指给用户看"),
 }
 
 
@@ -166,6 +167,10 @@ class McpContract(ContractAssertions, unittest.TestCase):
         self.assert_cleanup(call("diskmap_cleanup", {"min_mb": 0}), f, language=language, min_bytes=0)
         self.assert_largest(call("diskmap_largest_files", {"limit": 3, "category": "cache"}),
                             f, language=language, limit=3, category="cache")
+        if IS_RUST:
+            # 样例整个在 cache 目录里，没有 AI 工具的文件；有内容的情况见 crates/diskmap-core/tests/agents.rs
+            self.assertEqual(call("diskmap_agents"), {"path": str(f.root), "bytes": 0, "size": "0 B",
+                                                      "percent": 0.0, "tools": []})
         reused = call("diskmap_scan", {"path": str(f.path("proj")), "apparent": True, "same_fs": True,
                                         "wait_seconds": 5})
         self.assertIs(reused["reused_existing_scan"], True)
@@ -174,15 +179,15 @@ class McpContract(ContractAssertions, unittest.TestCase):
 
         if server:
             self.assert_mcp_result(client.call("diskmap_user_view"), error=NO_VIEW[language])
-            server.json("/api/ui-state", {"view": str(f.path("proj")), "selected": str(f.path("proj/Build.log")),
+            server.json("/api/ui-state", {"view": str(f.path("proj")), "selected": str(f.path("proj/Build.part")),
                                            "pinned": "cache"})
             view = call("diskmap_user_view")
             self.assertEqual(set(view), {"view", "selected", "highlighted_category", "updated_seconds_ago",
                                          "view_summary", "selected_detail"})
             self.assertEqual((view["view"], view["selected"], view["highlighted_category"]),
-                             (str(f.path("proj")), str(f.path("proj/Build.log")), "cache"))
+                             (str(f.path("proj")), str(f.path("proj/Build.part")), "cache"))
             self.assert_summary(view["view_summary"], f, "proj", language=language, top=5)
-            self.assert_explain_file(view["selected_detail"], f, "proj/Build.log", language=language)
+            self.assert_explain_file(view["selected_detail"], f, "proj/Build.part", language=language)
             shown = call("diskmap_show", {"path": str(f.path("docs")), "note": "这里是文档 / Documents"})
             self.assertEqual(shown, {"ok": True, "path": str(f.path("docs")), "window_connected": True,
                                      "message": "The DiskMap window now shows and highlights this item." if language == "en"

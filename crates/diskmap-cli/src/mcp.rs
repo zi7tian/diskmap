@@ -273,6 +273,7 @@ impl Backend {
                     ("category", None),
                 ])?,
             ),
+            "diskmap_agents" => self.get("/api/agent/agents", &params(&[("path", None)])?),
             "diskmap_user_view" => {
                 let (ep, _) = self.gui().ok_or_else(|| Text::new(
                     "用户没有打开 DiskMap 窗口，无法知道用户正在看什么。可以用 diskmap_summary 等工具自行分析。",
@@ -557,6 +558,7 @@ fn local_get(app: &App, route: &str, params: &[(&str, String)]) -> Result<Value,
             analysis::largest_files(app, path, integer("limit", 20)?, query("category"))
                 .map_err(|e| e.to_string())
         }
+        "/api/agent/agents" => analysis::agents(app, path).map_err(|e| e.to_string()),
         "/api/agent/cleanup" => {
             let minimum = parse_float(query("min_mb").unwrap_or("1"))? * (1_u64 << 20) as f64;
             if minimum.is_nan() {
@@ -789,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn negotiates_every_protocol_and_describes_nine_tools() {
+    fn negotiates_every_protocol_and_describes_every_tool() {
         let _lang = i18n::scope(Lang::En);
         let server = Server::new(false);
         for protocol in PROTOCOLS {
@@ -808,7 +810,7 @@ mod tests {
         );
         let list = rpc(&server, "tools/list", Value::Null);
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);

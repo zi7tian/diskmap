@@ -10,6 +10,9 @@ use crate::model::NCLS;
 /// 字段声明按 JSON 键的字典序排列，直接输出与原先 Value/BTreeMap 保持相同顺序。
 #[derive(Default, Serialize)]
 pub(super) struct TreeNode<'a> {
+    /// 属于哪个 AI 工具（`/api/meta` 里 `agents` 的下标）。文件与所在目录相同时省略。
+    #[serde(rename = "ag", skip_serializing_if = "Option::is_none")]
+    pub agent: Option<u8>,
     #[serde(rename = "c")]
     pub category: u8,
     #[serde(rename = "ch", skip_serializing_if = "Option::is_none")]

@@ -68,8 +68,8 @@ def reference(root):
         if busy:
             slot = {100 + i: (f"worker{i % 3}", "exe" if i % 2 == 0 else "open") for i in range(12)}
             solo = {7: ("viewer", "open")}
-            raw = ({str(path / "f000.data"): slot, str(path / "f160.log"): solo} if path.name == "dense" else
-                   {str(path / "proj/Build.log"): slot, str(path / "docs/Report.pdf"): solo})
+            raw = ({str(path / "f000.data"): slot, str(path / "f160.part"): solo} if path.name == "dense" else
+                   {str(path / "proj/Build.part"): slot, str(path / "docs/Report.pdf"): solo})
             proc.install(raw)
         proc.nprocs, proc.visible = 12, 10
         scan = scanner.Scan(str(path), classifier, proc, apparent=True, cross_fs=False)
@@ -129,14 +129,14 @@ def reference(root):
 
         output = {
             "explain_file": call(analysis.explain, app, p("docs/Report.pdf")),
-            "explain_used": call(analysis.explain, app, p("proj/Build.log")),
+            "explain_used": call(analysis.explain, app, p("proj/Build.part")),
             "explain_dir": call(analysis.explain, app, p("proj")),
             "list_file": call(analysis.list_dir, app, p("docs/Report.pdf"), 50),
             "cleanup_cache_root": call(analysis.cleanup, app, p("proj/cache"), 30, 0),
             "show_disconnected": call(analysis.show, app, p("docs/Report.pdf"), "没有窗口"),
         }
         app.last_seen = NOW
-        app.ui_state = {"view": p("proj"), "selected": p("proj/Build.log"), "pinned": "cache", "time": NOW - 2.25}
+        app.ui_state = {"view": p("proj"), "selected": p("proj/Build.part"), "pinned": "cache", "time": NOW - 2.25}
         output["user_view"] = call(analysis.user_view, app)
         output["status_with_view"] = analysis.status(app)
         output["show_connected"] = call(analysis.show, app, p("docs"), "中🦀" * 105)

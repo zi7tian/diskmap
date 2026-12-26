@@ -1,4 +1,4 @@
-//! MCP 工具说明和模式；中英文本逐项对应旧版 backend/mcp_server.py。
+//! MCP 工具说明和模式；除 2.1 新增的 diskmap_agents 外，中英文本逐项对应旧版 backend/mcp_server.py。
 
 use diskmap_core::i18n::Text;
 use serde_json::{Value, json};
@@ -13,13 +13,14 @@ pub(crate) const NAMES: &[&str] = &[
     "diskmap_explain",
     "diskmap_cleanup",
     "diskmap_largest_files",
+    "diskmap_agents",
     "diskmap_user_view",
     "diskmap_show",
 ];
 
 pub(crate) const INSTRUCTIONS: Text = Text::new(
-    "DiskMap 分析磁盘空间占用，并按重要程度给每个文件/文件夹分类：\ncore 系统核心（不能动）、running 正被程序使用、system 系统/已安装程序（应卸载而非删除）、\nconfig 配置、user 用户个人文件（删不删由用户决定）、cache 缓存/临时（通常可安全清理）、other 应用数据。\n每个结果都附带 safety 字段（danger / in_use / uninstall_only / caution / ask_user / safe_to_clean）和中文建议。\n\n建议流程：diskmap_status → （没有结果时）diskmap_scan → diskmap_summary → 用 diskmap_list 逐层深入，\n或用 diskmap_cleanup 找可清理的空间。用户提到“这个”“我选中的”时用 diskmap_user_view。\n需要给用户指出某个项目时用 diskmap_show（会在用户的 DiskMap 窗口中高亮）。\n这些工具不会删除文件；建议删除前务必征得用户同意，并说明 safety 等级。",
-    "DiskMap measures disk usage and classifies every file and folder by importance:\ncore = system core (never touch), running = in use by a program, system = OS or installed software\n(uninstall instead of deleting), config = settings, user = personal files (the user decides),\ncache = cache/temp (usually safe to clean), other = application data.\nEvery result has a safety field (danger / in_use / uninstall_only / caution / ask_user / safe_to_clean)\nand a short advice text.\n\nSuggested flow: diskmap_status → (if there is no scan) diskmap_scan → diskmap_summary → drill down with\ndiskmap_list, or use diskmap_cleanup to find reclaimable space. When the user says \"this\" or \"the selected\none\", use diskmap_user_view. To point something out to the user, use diskmap_show (it highlights the item\nin the user's DiskMap window). These tools never delete files; before suggesting any deletion, get the\nuser's consent and explain the safety level.",
+    "DiskMap 分析磁盘空间占用，并按重要程度给每个文件/文件夹分类：\ncore 系统核心（不能动）、running 正被程序使用、system 系统/已安装程序（应卸载而非删除）、\nconfig 配置、user 用户个人文件（删不删由用户决定）、cache 缓存/临时（通常可安全清理）、other 应用数据、\nagent AI 助手留下的会话、记忆、工作副本和模型（先确认再删）。\n每个结果都附带 safety 字段（danger / in_use / uninstall_only / caution / ask_user / safe_to_clean）和中文建议。\n\n建议流程：diskmap_status → （没有结果时）diskmap_scan → diskmap_summary → 用 diskmap_list 逐层深入，\n或用 diskmap_cleanup 找可清理的空间，用 diskmap_agents 看各个 AI 工具占了多少。用户提到“这个”“我选中的”时用 diskmap_user_view。\n需要给用户指出某个项目时用 diskmap_show（会在用户的 DiskMap 窗口中高亮）。\n这些工具不会删除文件；建议删除前务必征得用户同意，并说明 safety 等级。",
+    "DiskMap measures disk usage and classifies every file and folder by importance:\ncore = system core (never touch), running = in use by a program, system = OS or installed software\n(uninstall instead of deleting), config = settings, user = personal files (the user decides),\ncache = cache/temp (usually safe to clean), other = application data,\nagent = conversations, memory, working copies and models left by AI agents (confirm before deleting).\nEvery result has a safety field (danger / in_use / uninstall_only / caution / ask_user / safe_to_clean)\nand a short advice text.\n\nSuggested flow: diskmap_status → (if there is no scan) diskmap_scan → diskmap_summary → drill down with\ndiskmap_list, or use diskmap_cleanup to find reclaimable space and diskmap_agents to see what AI tools take up. When the user says \"this\" or \"the selected\none\", use diskmap_user_view. To point something out to the user, use diskmap_show (it highlights the item\nin the user's DiskMap window). These tools never delete files; before suggesting any deletion, get the\nuser's consent and explain the safety level.",
 );
 
 pub(crate) fn tools() -> Value {
@@ -236,7 +237,8 @@ pub(crate) fn tools() -> Value {
                             "config",
                             "user",
                             "cache",
-                            "other"
+                            "other",
+                            "agent"
                         ],
                         "description": Text::new("只看某一类", "Only this category")
                     }
@@ -248,6 +250,31 @@ pub(crate) fn tools() -> Value {
             },
             "annotations": {
                 "title": Text::new("最大的文件", "Largest files"),
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": "diskmap_agents",
+            "title": Text::new("AI 工具占用", "AI tool usage"),
+            "description": Text::new("Claude Code、Codex、Cursor、Ollama 等 AI 工具在某个文件夹下留下了多少东西：按工具汇总，再细分为会话记录、记忆、工作副本、模型、程序、缓存等，每项带位置、大小和安全建议。只有 cleanable 部分是可以重新生成的缓存和临时文件；会话、记忆和工作副本删掉就找不回来。", "What AI tools (Claude Code, Codex, Cursor, Ollama and others) left under a folder: totals per tool, split into conversations, memory, working copies, models, program files, caches and so on, each with its location, size and safety advice. Only the cleanable part is caches and temporary files that can be recreated; conversations, memory and working copies cannot be recovered once deleted."),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": Text::new("文件夹绝对路径，省略时为扫描的根目录", "Absolute folder path; defaults to the scan root")
+                    }
+                },
+                "required": [
+
+                ],
+                "additionalProperties": false
+            },
+            "annotations": {
+                "title": Text::new("AI 工具占用", "AI tool usage"),
                 "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true,

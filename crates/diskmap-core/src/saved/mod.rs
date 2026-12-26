@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::classify::Classifier;
+use crate::index::{DirId, Index, IndexError, NewDir, NewFile};
 use crate::platform::{self, Os, path::path_key};
 use crate::scan::{Progress, Scan, ScanState};
 
@@ -66,7 +67,8 @@ impl Store {
     }
 
     /// 打开已保存的扫描。编号不存在或文件损坏时返回 `None`，损坏文件会从缓存移除。
-    /// 保留保存时的目录分类原因，文件说明仍使用传入分类器的当前规则及软件包库。
+    /// 同一版本保存的结果保留当时的目录分类原因，文件说明使用传入分类器的当前规则及软件包库。
+    /// 其他版本保存的结果按当前规则重新分类，升级后不用重新扫描就能看到新的分类。
     pub fn load(&self, id: &str, classifier: Arc<Classifier>) -> io::Result<Option<Scan>> {
         let path = self.path(id)?;
         let Some(_lock) = self.lock()? else {
@@ -75,9 +77,16 @@ impl Store {
         read_entry(&path, |file| {
             let header = format::read_header(file)?;
             let mut index = format::read_index(file, &header)?;
-            let (classifier, mapping) = classifier.clone_with_reasons(&header.reasons);
-            index.remap_reasons(&mapping)?;
-            Scan::from_saved(index, header.progress, Arc::new(classifier))
+            let classifier = if header.version == crate::VERSION {
+                let (classifier, mapping) = classifier.clone_with_reasons(&header.reasons);
+                index.remap_reasons(&mapping)?;
+                Arc::new(classifier)
+            } else {
+                index = reclassify(&index, &classifier)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                classifier.clone()
+            };
+            Scan::from_saved(index, header.progress, classifier)
         })
     }
 
@@ -251,6 +260,55 @@ impl Store {
         file.lock()?;
         Ok(Some(file))
     }
+}
+
+/// 用当前规则给一份索引重新分类。名字和大小都在索引里，不需要访问磁盘。
+fn reclassify(old: &Index, classifier: &Classifier) -> Result<Index, IndexError> {
+    let root = old.root_path();
+    let class = classifier.root_class(root);
+    let mut new = Index::new(old.os(), root, class);
+    new.add_flags(DirId::ROOT, old.root().flags());
+    let mut stack = vec![(DirId::ROOT, DirId::ROOT, class, root.to_path_buf())];
+    while let Some((from, to, class, path)) = stack.pop() {
+        let dir = old.dir(from);
+        if !dir.is_listed() {
+            continue;
+        }
+        let context = classifier.enter_dir(class, &path);
+        let children: Vec<_> = dir
+            .subdirs()
+            .map(|child| {
+                let path = path.join(child.name());
+                let class = classifier.dir_class(&context, child.name(), &path);
+                (child, class, path)
+            })
+            .collect();
+        let dirs: Vec<_> = children
+            .iter()
+            .map(|(child, class, _)| NewDir {
+                name: child.name(),
+                class: *class,
+                flags: child.flags(),
+            })
+            .collect();
+        let files: Vec<_> = dir
+            .files()
+            .map(|file| NewFile {
+                name: file.name(),
+                size: file.size(),
+                category: classifier.file_class(&context, file.name()),
+                linked: false,
+            })
+            .collect();
+        let filled = new.fill_dir(to, &dirs, &files)?;
+        stack.extend(
+            children
+                .into_iter()
+                .zip(filled.dirs)
+                .map(|((child, class, path), id)| (child.id(), DirId(id), class, path)),
+        );
+    }
+    Ok(new)
 }
 
 fn root_key(os: Os, progress: &Progress) -> (Os, Vec<u8>) {

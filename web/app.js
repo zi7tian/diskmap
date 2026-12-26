@@ -1,20 +1,22 @@
 'use strict';
-/* DiskMap 前端：嵌套方框树图（squarified treemap）+ 重要程度着色 */
+/* DiskMap 前端：嵌套方框树图（squarified treemap）+ 重要程度着色。
+   主题和颜色计算在 themes.js，动画的公共部分在 motion.js。 */
 
 const TOKEN = window.DISKMAP_TOKEN;
 const $ = (id) => document.getElementById(id);
-const CLASS_KEYS = ['core', 'running', 'system', 'config', 'user', 'cache', 'other'];
-const RUNNING = 1;
-const HDR = 17;            // 文件夹标题栏高度
+const RUNNING = 1, CACHE = 5, AGENT = 7;
+const LEGEND_ORDER = [0, 1, 2, 3, 4, 5, AGENT, 6];   // “其他”放在最后
+const HDR = 18;            // 文件夹标题栏高度
 const MIN_PX_AREA = 24;    // 小于该像素面积的项目由后端合并
 
 const S = {
   meta: null, status: null,
   fullIndex: false, largest: null, largestRequest: null, navigation: null,
+  agents: null, agentsRequest: null, openTool: null, allTools: false,
   savedScans: [], savedListSeq: 0, openingSaved: false, scanRevision: 0,
   root: null, viewPath: null, tree: null, totals: null,
   drawList: [], hover: null, selected: null, selectedPath: null,
-  hl: null, pinned: null, flash: null,
+  hl: null, pinned: null,   // 突出显示：类别编号，或 'tool:编号' 表示某个 AI 工具
   W: 0, H: 0, dpr: 1, mouse: null,
   fetchSeq: 0, lastLive: 0, liveBusy: false, pollTimer: 0, wasScanning: false,
 };
@@ -68,7 +70,7 @@ async function api(path, body) {
 
 function fmtBytes(n) {
   if (n == null) return '—';
-  if (n < 1024) return `${n} B`;
+  if (n < 1024) return `${Math.round(n)} B`;
   const u = ['KB', 'MB', 'GB', 'TB', 'PB'];
   let i = -1;
   do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
@@ -134,10 +136,10 @@ function osText() {
 }
 
 let toastTimer = 0;
-function toast(msg, ms = 2600, agent = false) {
+function toast(msg, ms = 2600) {
   const t = $('toast');
+  t.hidden = true;
   t.textContent = msg;
-  t.classList.toggle('agent', agent);
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, ms);
@@ -148,111 +150,66 @@ function toast(msg, ms = 2600, agent = false) {
 let uiStateChain = Promise.resolve();
 function reportUiState() {
   const sel = S.selected && S.selected.t !== 'a' ? S.selected.path : null;
-  const body = { view: S.viewPath, selected: sel, pinned: S.pinned != null ? CLASS_KEYS[S.pinned] : null };
+  const body = { view: S.viewPath, selected: sel, pinned: typeof S.pinned === 'number' ? CLASS_KEYS[S.pinned] : null };
   uiStateChain = uiStateChain.then(() => api('/api/ui-state', body)).catch(() => {});
 }
 
 /* ================================================================ 配色 */
-function hexToRgb(hex) {
-  hex = hex.trim().replace('#', '');
-  if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
-  const n = parseInt(hex, 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-function rgbToHsl([r, g, b]) {
-  r /= 255; g /= 255; b /= 255;
-  const max = Math.max(r, g, b), min = Math.min(r, g, b);
-  let h = 0, s = 0;
-  const l = (max + min) / 2;
-  if (max !== min) {
-    const d = max - min;
-    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-    else if (max === g) h = (b - r) / d + 2;
-    else h = (r - g) / d + 4;
-    h *= 60;
-  }
-  return [h, s, l];
-}
-function hslToRgb(h, s, l) {
-  s = Math.max(0, Math.min(1, s)); l = Math.max(0, Math.min(1, l));
-  const k = (n) => (n + h / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
-}
-const rgbCss = ([r, g, b]) => `rgb(${r},${g},${b})`;
-function luminance([r, g, b]) {
-  const c = [r, g, b].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
-  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-}
-const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-
 let PAL = null;
 function buildPalette() {
-  const cs = getComputedStyle(document.documentElement);
-  const bg = hexToRgb(cs.getPropertyValue('--bg'));
-  const dark = luminance(bg) < 0.2;
-  const font = cs.getPropertyValue('--font').trim() || 'sans-serif';
-  const cls = CLASS_KEYS.map((key) => {
-    const base = cs.getPropertyValue(`--c-${key}`).trim();
-    const [h, s, l] = rgbToHsl(hexToRgb(base));
-    const file = [], fileText = [];
-    for (let i = 0; i < 7; i++) {
-      const rgb = hslToRgb(h, s, l + (i - 3) * 0.035);
-      file.push(rgbCss(rgb));
-      const L = luminance(rgb);
-      fileText.push(contrast(L, 0) > contrast(L, 1) ? 'rgba(12,14,18,.92)' : 'rgba(255,255,255,.96)');
-    }
-    return {
-      base, file, fileText,
-      dirBg: rgbCss(dark ? hslToRgb(h, s * 0.28, 0.115) : hslToRgb(h, s * 0.35, 0.955)),
-      dirBg2: rgbCss(dark ? hslToRgb(h, s * 0.28, 0.15) : hslToRgb(h, s * 0.35, 0.915)),
-      dirHead: rgbCss(dark ? hslToRgb(h, s * 0.42, 0.235) : hslToRgb(h, s * 0.5, 0.85)),
-      dirBorder: rgbCss(dark ? hslToRgb(h, s * 0.45, 0.33) : hslToRgb(h, s * 0.45, 0.68)),
-      dirText: rgbCss(dark ? hslToRgb(h, s * 0.3, 0.9) : hslToRgb(h, s * 0.6, 0.2)),
-      dirSub: dark ? 'rgba(255,255,255,.55)' : 'rgba(0,0,0,.5)',
-      hatchLine: rgbCss(hslToRgb(h, s * 0.8, dark ? 0.42 : 0.62)),
-      pat: null,
-    };
-  });
+  const { ui, cls, dark } = Theme.current;
+  const base = dark ? ui.map : ui.sheet;
+  const tone = (light, night) => (dark ? night : light);
+  const font = getComputedStyle(document.documentElement).getPropertyValue('--font').trim() || 'sans-serif';
   PAL = {
-    dark, cls, font,
-    mapBg: cs.getPropertyValue('--map-bg').trim(),
-    sel: dark ? '#ffffff' : '#0b0d10',
-    selHalo: dark ? 'rgba(0,0,0,.75)' : 'rgba(255,255,255,.85)',
-    hover: dark ? 'rgba(255,255,255,.75)' : 'rgba(0,0,0,.65)',
-    hoverParent: dark ? 'rgba(255,255,255,.28)' : 'rgba(0,0,0,.28)',
+    dark, font, mapBg: ui.map, text: ui.text, muted: ui.muted, faint: ui.faint, sheet: ui.sheet,
+    cls: cls.map((color) => {
+      // 同一类别里按扩展名分几档深浅，相邻的不同文件更容易分开
+      const file = [-2, -1, 0, 1, 2].map((step) => Color.lighten(color, step * 0.022));
+      return {
+        base: color, file, fileText: file.map(Color.ink),
+        dirBg: Color.tint(color, base, tone(0.1, 0.15)),
+        dirBg2: Color.tint(color, base, tone(0.17, 0.21)),
+        dirHead: Color.tint(color, base, tone(0.28, 0.36)),
+        dirLine: Color.tint(color, base, tone(0.42, 0.48)),
+        dirText: Color.mix(ui.text, color, 0.88),
+        hatch: Color.tint(color, base, tone(0.5, 0.54)),
+        pat: null,
+      };
+    }),
+    sel: dark ? '#ffffff' : '#0b0b0c',
+    selHalo: dark ? 'rgba(0,0,0,.75)' : 'rgba(255,255,255,.9)',
+    hover: dark ? 'rgba(255,255,255,.85)' : 'rgba(0,0,0,.72)',
+    hoverParent: dark ? 'rgba(255,255,255,.3)' : 'rgba(0,0,0,.28)',
   };
 }
 
-function hatchPattern(P) {
+function hatchPattern(g, P, dpr) {
   if (P.pat) return P.pat;
-  const d = S.dpr, sz = Math.round(6 * d);
+  const sz = Math.round(6 * dpr);
   const c = document.createElement('canvas');
   c.width = c.height = sz;
-  const g = c.getContext('2d');
-  g.fillStyle = P.dirBg2;
-  g.fillRect(0, 0, sz, sz);
-  g.strokeStyle = P.hatchLine;
-  g.lineWidth = 1.3 * d;
-  g.beginPath();
-  g.moveTo(-1, sz + 1); g.lineTo(sz + 1, -1);
-  g.moveTo(-1, 1); g.lineTo(1, -1);
-  g.moveTo(sz - 1, sz + 1); g.lineTo(sz + 1, sz - 1);
-  g.stroke();
-  const pat = ctx.createPattern(c, 'repeat');
-  if (pat.setTransform) pat.setTransform(new DOMMatrix().scale(1 / d));
-  P.pat = pat;
-  return pat;
+  const p = c.getContext('2d');
+  p.fillStyle = P.dirBg2;
+  p.fillRect(0, 0, sz, sz);
+  p.strokeStyle = P.hatch;
+  p.lineWidth = 1.3 * dpr;
+  p.beginPath();
+  p.moveTo(-1, sz + 1); p.lineTo(sz + 1, -1);
+  p.moveTo(-1, 1); p.lineTo(1, -1);
+  p.moveTo(sz - 1, sz + 1); p.lineTo(sz + 1, sz - 1);
+  p.stroke();
+  P.pat = g.createPattern(c, 'repeat');
+  P.pat.setTransform?.(new DOMMatrix().scale(1 / dpr));
+  return P.pat;
 }
 
 function extVariant(name) {
   const i = name.lastIndexOf('.');
-  if (i <= 0) return 3;
+  if (i <= 0) return 2;
   let h = 0;
   for (let k = i + 1; k < name.length; k++) h = (h * 31 + name.charCodeAt(k)) | 0;
-  return Math.abs(h) % 7;
+  return Math.abs(h) % 5;
 }
 
 /* ================================================================ 布局 */
@@ -323,16 +280,22 @@ function prep(node, parent, path, view) {
 let layoutVersion = 0;
 function layout() {
   layoutVersion++;
-  S.drawList = [];
-  if (S.tree && S.W > 0 && S.H > 0) place(S.tree, 0, 0, S.W, S.H, 0);
+  S.drawList = S.tree && S.W > 0 && S.H > 0 ? arrange(S.tree, S.W, S.H) : [];
 }
 
-function place(n, x, y, w, h, depth) {
-  n.x = x; n.y = y; n.w = w; n.h = h; n.depth = depth; n.hdr = 0; n.kids = null;
-  if (S.fullIndex) n.layoutVersion = layoutVersion;
-  S.drawList.push(n);
+/** 排好一棵树的全部方框，返回绘制顺序：上级总在下级前面。 */
+function arrange(tree, W, H) {
+  const list = [];
+  place(tree, 0, 0, W, H, 0, list);
+  return list;
+}
+
+function place(n, x, y, w, h, depth, list) {
+  n.x = x; n.y = y; n.w = w; n.h = h; n.depth = depth; n.hdr = 0; n.kids = null; n.from = null;
+  n.layoutVersion = layoutVersion;
+  list.push(n);
   if (n.t !== 'd' || !n.ch || w < 7 || h < 7) return;
-  const hdr = w >= 40 && h >= 36 ? HDR : 0;
+  const hdr = w >= 40 && h >= 38 ? HDR : 0;
   const pad = w >= 16 && h >= 16 ? 2 : 1;
   const top = hdr || pad + 1;
   const ix = x + pad + 1, iy = y + top, iw = w - 2 * pad - 2, ih = h - top - pad - 1;
@@ -343,14 +306,14 @@ function place(n, x, y, w, h, depth) {
   n.kids = kids;
   for (const c of kids) { c.w = 0; c.h = 0; }
   squarify(kids, ix, iy, iw, ih, (c, cx, cy, cw, chh) => {
-    if (cw >= 0.75 && chh >= 0.75) place(c, cx, cy, cw, chh, depth + 1);
+    if (cw >= 0.75 && chh >= 0.75) place(c, cx, cy, cw, chh, depth + 1, list);
   });
 }
 
 /* ================================================================ 绘制 */
-function snap(n) {
-  const x0 = Math.round(n.x), y0 = Math.round(n.y);
-  return [x0, y0, Math.max(1, Math.round(n.x + n.w) - x0), Math.max(1, Math.round(n.y + n.h) - y0)];
+function snapBox(x, y, w, h) {
+  const x0 = Math.round(x), y0 = Math.round(y);
+  return [x0, y0, Math.max(1, Math.round(x + w) - x0), Math.max(1, Math.round(y + h) - y0)];
 }
 
 const textW = new Map();
@@ -376,135 +339,371 @@ function fit(s, font, maxW) {
   return lo ? s.slice(0, lo) + '…' : '';
 }
 
-function activeHL() { return S.pinned != null ? S.pinned : S.hl; }
+/** 属于哪个 AI 工具；与所在目录相同时后端省略，沿用上级的。 */
+function toolOf(n) {
+  for (let m = n; m; m = m.parent) if (m.ag !== undefined) return m.ag;
+  return null;
+}
+
+const activeHL = () => (S.pinned != null ? S.pinned : S.hl);
 function matchesHL(n, hl) {
   if (hl == null) return true;
+  if (typeof hl === 'string') return toolOf(n) === +hl.slice(5);
   if (n.t === 'd') return n.c === hl || (hl === RUNNING && n.r > 0);
   return n.c === hl;
 }
+const FADED = { d: 0.34, f: 0.12, a: 0.22 };
+const strength = (n, hl) => (matchesHL(n, hl) ? 1 : FADED[n.t]);
 
-function render() {
+/* 突出显示的切换：每个方框的浓淡从旧状态过渡到新状态 */
+const glow = { from: null, to: null, e: 1, stop: null };
+function highlight() {
+  const next = activeHL();
+  if (next === glow.to) return;
+  glow.stop?.();
+  glow.from = glow.to; glow.to = next; glow.e = 0;
+  glow.stop = Motion.run(150, (t) => { glow.e = Motion.ease.out(t); if (!move) render(); });
+}
+function opacity(n) {
+  const to = strength(n, glow.to);
+  return glow.e === 1 ? to : strength(n, glow.from) * (1 - glow.e) + to * glow.e;
+}
+
+function box(g, x, y, w, h, r) {
+  if (r && g.roundRect) {
+    g.beginPath();
+    g.roundRect(x, y, w, h, r);
+    g.fill();
+  } else g.fillRect(x, y, w, h);
+}
+
+/* 四角星，标出 AI 工具的目录和文件 */
+function spark(g, cx, cy, r) {
+  g.beginPath();
+  g.moveTo(cx, cy - r);
+  g.quadraticCurveTo(cx, cy, cx + r, cy);
+  g.quadraticCurveTo(cx, cy, cx, cy + r);
+  g.quadraticCurveTo(cx, cy, cx - r, cy);
+  g.quadraticCurveTo(cx, cy, cx, cy - r);
+  g.fill();
+}
+
+/**
+ * 画一个方框。x, y, w, h 是此刻的位置，alpha 是出现或消失的程度，labels 是文字的浓度；
+ * 方框还在移动时不画文字，既看不清又最费时间。
+ */
+function paintBox(g, n, x, y, w, h, alpha, labels, dpr) {
+  const P = PAL.cls[n.c] || PAL.cls[6];
+  const soft = w >= 14 && h >= 14;
+  if (n.t === 'd') {
+    g.globalAlpha = alpha;
+    const r = soft ? Math.min(5, w / 6, h / 6) : 0;
+    g.fillStyle = P.dirLine;
+    box(g, x, y, w, h, r);
+    if (w > 2 && h > 2) {
+      g.fillStyle = n.hdr ? P.dirHead : n.depth % 2 ? P.dirBg2 : P.dirBg;
+      box(g, x + 1, y + 1, w - 2, h - 2, r && r - 1);
+      if (n.hdr && h > n.hdr + 3) {
+        g.fillStyle = n.depth % 2 ? P.dirBg2 : P.dirBg;
+        box(g, x + 1, y + n.hdr, w - 2, h - n.hdr - 1, r && [0, 0, r - 1, r - 1]);
+      }
+    }
+    if (n.hdr && labels) paintHeader(g, n, P, x, y, w, alpha * labels);
+    return;
+  }
+  const gap = w > 3 && h > 3 ? 1 : 0;
+  if (n.t === 'f') {
+    const v = extVariant(n.n);
+    g.globalAlpha = alpha;
+    g.fillStyle = P.file[v];
+    box(g, x, y, w - gap, h - gap, soft ? 2.5 : 0);
+    if (!labels) return;
+    g.fillStyle = P.fileText[v];
+    if (n.ag !== undefined && w >= 16 && h >= 16) {
+      g.globalAlpha = alpha * labels * 0.85;
+      spark(g, x + w - 9, y + 8, 4.5);
+    }
+    if (w < 44 || h < 16) return;
+    const twoLines = h >= 34;
+    const cy = twoLines ? y + h / 2 - 7 : y + h / 2;
+    const room = w - 11 - (n.ag !== undefined ? 8 : 0);
+    g.globalAlpha = alpha * labels;
+    g.font = PAL.fFile;
+    g.fillText(fit(n.n, PAL.fFile, room), x + 5, cy);
+    if (twoLines) {
+      g.globalAlpha = alpha * labels * 0.78;
+      g.font = PAL.fSize;
+      g.fillText(fit(fmtBytes(n.s), PAL.fSize, room), x + 5, cy + 15);
+    }
+    return;
+  }
+  // 合并的小项目
+  g.globalAlpha = alpha;
+  g.fillStyle = hatchPattern(g, P, dpr);
+  box(g, x, y, w - gap, h - gap, soft ? 2.5 : 0);
+  if (labels && w >= 76 && h >= 18) {
+    g.globalAlpha = alpha * labels;
+    g.fillStyle = P.dirText;
+    g.font = PAL.fSize;
+    g.fillText(fit(L(`${fmtInt(n.k)} 个小项目`, `${fmtInt(n.k)} small items`), PAL.fSize, w - 10), x + 5, y + Math.min(h / 2, 11));
+  }
+}
+
+function paintHeader(g, n, P, x, y, w, alpha) {
+  let tx = x + 7;
+  const cy = y + 1 + (n.hdr - 1) / 2;
+  g.globalAlpha = alpha;
+  if (n.r) {
+    g.fillStyle = PAL.cls[RUNNING].base;
+    g.beginPath();
+    g.arc(tx + 3, cy, 3.2, 0, Math.PI * 2);
+    g.fill();
+    tx += 11;
+  }
+  // 只在一个工具的最上层目录标记，里面的不重复
+  if (n.ag !== undefined && toolOf(n.parent) !== n.ag) {
+    g.fillStyle = PAL.cls[AGENT].base;
+    spark(g, tx + 4, cy, 5.5);
+    tx += 13;
+  }
+  const avail = x + w - 7 - tx;
+  const size = fmtBytes(n.s);
+  const sw = measure(size, PAL.fSize);
+  const name = n.depth === 0 && n.path === S.root ? n.path : n.n;
+  const label = fit(name, PAL.fName, avail - (avail > sw + 40 ? sw + 8 : 0));
+  g.fillStyle = P.dirText;
+  g.font = PAL.fName;
+  g.fillText(label, tx, cy);
+  const lw = measure(label, PAL.fName);
+  if (tx + lw + 8 + sw <= x + w - 7) {
+    g.globalAlpha = alpha * 0.66;
+    g.font = PAL.fSize;
+    g.fillText(size, tx + lw + 8, cy);
+  }
+}
+
+function setFonts() {
+  PAL.fName = `600 11.5px ${PAL.font}`;
+  PAL.fSize = `400 11px ${PAL.font}`;
+  PAL.fFile = `500 12px ${PAL.font}`;
+}
+
+function clearMap() {
   const { W, H, dpr } = S;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.globalAlpha = 1;
   ctx.fillStyle = PAL.mapBg;
   ctx.fillRect(0, 0, W, H);
-  const hl = activeHL();
-  const fName = `600 11.5px ${PAL.font}`;
-  const fSize = `400 11px ${PAL.font}`;
-  const fFile = `500 11.5px ${PAL.font}`;
   ctx.textBaseline = 'middle';
+}
 
-  for (const n of S.drawList) {
-    const P = PAL.cls[n.c] || PAL.cls[6];
-    const [x, y, w, h] = snap(n);
-    const on = matchesHL(n, hl);
-    if (n.t === 'd') {
-      ctx.globalAlpha = on ? 1 : 0.4;
-      ctx.fillStyle = P.dirBorder;
-      ctx.fillRect(x, y, w, h);
-      if (w > 2 && h > 2) {
-        ctx.fillStyle = n.depth % 2 ? P.dirBg2 : P.dirBg;
-        ctx.fillRect(x + 1, y + 1, w - 2, h - 2);
-      }
-      if (n.hdr) {
-        ctx.fillStyle = P.dirHead;
-        ctx.fillRect(x + 1, y + 1, w - 2, n.hdr - 1);
-        let tx = x + 6;
-        const cy = y + 1 + (n.hdr - 1) / 2;
-        if (n.r) {
-          ctx.fillStyle = PAL.cls[RUNNING].base;
-          ctx.beginPath();
-          ctx.arc(tx + 3, cy, 3.2, 0, Math.PI * 2);
-          ctx.fill();
-          tx += 11;
-        }
-        const avail = x + w - 6 - tx;
-        const size = fmtBytes(n.s);
-        const sw = measure(size, fSize);
-        const name = n.depth === 0 && n.path === S.root ? n.path : n.n;
-        const label = fit(name, fName, avail - (avail > sw + 40 ? sw + 8 : 0));
-        ctx.fillStyle = P.dirText;
-        ctx.font = fName;
-        ctx.fillText(label, tx, cy);
-        const lw = measure(label, fName);
-        if (tx + lw + 8 + sw <= x + w - 6) {
-          ctx.fillStyle = P.dirSub;
-          ctx.font = fSize;
-          ctx.fillText(size, tx + lw + 8, cy);
-        }
-      }
-    } else if (n.t === 'f') {
-      ctx.globalAlpha = on ? 1 : 0.16;
-      const v = extVariant(n.n);
-      ctx.fillStyle = P.file[v];
-      ctx.fillRect(x, y, w > 2 ? w - 1 : w, h > 2 ? h - 1 : h);
-      if (w >= 44 && h >= 15 && on) {
-        ctx.fillStyle = P.fileText[v];
-        const twoLines = h >= 32;
-        const cy = twoLines ? y + h / 2 - 7 : y + h / 2;
-        ctx.font = fFile;
-        ctx.fillText(fit(n.n, fFile, w - 9), x + 4, cy);
-        if (twoLines) {
-          ctx.font = fSize;
-          ctx.globalAlpha = 0.8;
-          ctx.fillText(fit(fmtBytes(n.s), fSize, w - 9), x + 4, cy + 14);
-          ctx.globalAlpha = 1;
-        }
-      }
-    } else { // 合并的小项目
-      ctx.globalAlpha = on ? 1 : 0.3;
-      ctx.fillStyle = hatchPattern(P);
-      ctx.fillRect(x, y, w > 2 ? w - 1 : w, h > 2 ? h - 1 : h);
-      if (w >= 70 && h >= 16 && on) {
-        ctx.fillStyle = P.dirText;
-        ctx.font = fSize;
-        ctx.fillText(fit(L(`${fmtInt(n.k)} 个小项目`, `${fmtInt(n.k)} small items`), fSize, w - 9), x + 4, y + Math.min(h / 2, 10));
-      }
-    }
-  }
+function render() {
+  clearMap();
+  for (const n of S.drawList) paintBox(ctx, n, ...snapBox(n.x, n.y, n.w, n.h), opacity(n), 1, S.dpr);
   ctx.globalAlpha = 1;
   drawOverlay();
 }
 
-function strokeNode(n, color, width, halo) {
-  if (!n || !(n.w > 0)) return;
-  const [x, y, w, h] = snap(n);
-  if (halo) {
-    octx.strokeStyle = halo;
-    octx.lineWidth = width + 2;
-    octx.strokeRect(x + width / 2, y + width / 2, w - width, h - width);
-  }
-  octx.strokeStyle = color;
-  octx.lineWidth = width;
-  octx.strokeRect(x + width / 2, y + width / 2, w - width, h - width);
+/* ================================================================ 过渡
+   进出文件夹时整个画面像镜头一样推近或拉远：旧布局和新布局按同一个镜头移动，一层溶解成另一层，
+   点开的那个方框始终对得上。同一个文件夹的内容变化时（扫描中、刷新后），每个方框按路径找到自己的
+   旧位置，从那里长到新位置。 */
+let move = null;
+const lerp = (a, b, e) => a + (b - a) * e;
+const between = (from, to, e) => [lerp(from[0], to[0], e), lerp(from[1], to[1], e), lerp(from[2], to[2], e), lerp(from[3], to[3], e)];
+const boxOf = (n) => [n.x, n.y, n.w, n.h];
+
+/** 方框此刻显示的位置，动画中途再次切换时从这里接着走。 */
+const shownAt = (n) => (move && n.from ? between(n.from, boxOf(n), move.e) : boxOf(n));
+
+function capture() {
+  return { path: S.viewPath, list: S.drawList, at: S.drawList.map(shownAt) };
 }
+
+const isInside = (path, folder) => path !== folder && path.startsWith(folder.endsWith(SEP) ? folder : folder + SEP);
+/** list 里通向 path 的最深一个方框。 */
+function boxToward(list, path) {
+  let found = null;
+  for (const n of list) if (n.t === 'd' && n.depth > 0 && (n.path === path || isInside(path, n.path))) found = n;
+  return found;
+}
+
+function stopMove() {
+  move?.stop?.();
+  move = null;
+}
+
+/** 布局已经更新后调用，before 是更新前用 capture() 记下的画面。 */
+function transition(before, live) {
+  stopMove();
+  if (!Motion.enabled || !S.drawList.length) { render(); return; }
+  const { W, H } = S;
+  // 镜头对准画面里的一块 r：zoom 把它放大到整个视口，unzoom 相反
+  const zoom = (r) => ([x, y, w, h]) => [(x - r[0]) * W / r[2], (y - r[1]) * H / r[3], w * W / r[2], h * H / r[3]];
+  const unzoom = (r) => ([x, y, w, h]) => [r[0] + x * r[2] / W, r[1] + y * r[3] / H, w * r[2] / W, h * r[3] / H];
+  const big = (r) => r[2] >= 3 && r[3] >= 3;
+  const layer = (list, from, to) => list.map((n, i) => ({ n, from: from(i), to: to(i) }));
+  let frame, ms = 420;
+
+  const entered = before.path && isInside(S.viewPath, before.path) ? boxToward(before.list, S.viewPath) : null;
+  const left = before.path && isInside(before.path, S.viewPath) ? boxToward(S.drawList, before.path) : null;
+  if (entered && big(before.at[before.list.indexOf(entered)])) {
+    const r = before.at[before.list.indexOf(entered)];
+    const old = layer(before.list, (i) => before.at[i], (i) => zoom(r)(before.at[i]));
+    const next = layer(S.drawList, (i) => unzoom(r)(boxOf(S.drawList[i])), (i) => boxOf(S.drawList[i]));
+    frame = (t, e) => {
+      const solid = Math.min(1, e / 0.6);
+      for (const item of old) if (solid < 1 || !isInside(item.n.path, entered.path)) paintMoving(item, e, 1, 0);
+      for (const item of next) paintMoving(item, e, solid, settled(t));
+    };
+  } else if (left && big(boxOf(left))) {
+    const r = boxOf(left);
+    const next = layer(S.drawList, (i) => zoom(r)(boxOf(S.drawList[i])), (i) => boxOf(S.drawList[i]));
+    const old = layer(before.list, (i) => before.at[i], (i) => unzoom(r)(before.at[i]));
+    frame = (t, e) => {
+      const fading = 1 - Math.min(1, e / 0.75);
+      for (const item of next) paintMoving(item, e, 1, settled(t));
+      if (fading > 0) for (const item of old) paintMoving(item, e, fading, 0);
+    };
+  } else if (before.list.length && before.path === S.viewPath) {
+    ms = live ? 700 : 420;
+    const known = new Map(before.list.map((n, i) => [n.path, before.at[i]]));
+    for (const n of S.drawList) {
+      n.from = known.get(n.path) || [n.x + n.w * 0.2, n.y + n.h * 0.2, n.w * 0.6, n.h * 0.6];
+      n.born = !known.has(n.path);
+    }
+    frame = (t, e) => {
+      for (const n of S.drawList) paintMoving({ n, from: n.from, to: boxOf(n) }, e, n.born ? e : 1, settled(t));
+    };
+  } else {
+    // 第一次显示，或跳到不相干的位置：从外到内一层层出现
+    ms = 640;
+    frame = (t) => {
+      for (const n of S.drawList) {
+        const own = Motion.ease.out(Math.min(1, Math.max(0, (t - Math.min(n.depth, 6) * 0.075) / 0.5)));
+        const inset = (1 - own) * 0.07;
+        if (own > 0) paintMoving({ n, from: [n.x + n.w * inset, n.y + n.h * inset, n.w * (1 - inset * 2), n.h * (1 - inset * 2)], to: null }, 0, own, settled(t));
+      }
+    };
+  }
+  const current = { e: 0, stop: null };
+  move = current;
+  drawOverlay();
+  current.stop = Motion.run(ms, (t) => {
+    current.e = Motion.ease.out(t);
+    clearMap();
+    frame(t, current.e);
+    ctx.globalAlpha = 1;
+  }, () => {
+    if (move !== current) return;
+    move = null;
+    for (const n of S.drawList) n.from = null;
+    render();
+  });
+}
+
+/** 走到最后一段，位置基本不动了，文字再淡入。 */
+const settled = (t) => Math.max(0, (t - 0.62) / 0.38);
+
+function paintMoving({ n, from, to }, e, alpha, labels) {
+  const [x, y, w, h] = to ? between(from, to, e) : from;
+  if (w < 1.5 || h < 1.5 || x > S.W || y > S.H || x + w < 0 || y + h < 0) return;
+  paintBox(ctx, n, ...snapBox(x, y, w, h), alpha * opacity(n), labels, S.dpr);
+}
+
+/* 还没有任何结果时的占位画面：一组空方框，光带扫过 */
+const waiting = { list: null, W: 0, H: 0, id: 0 };
+function showWaiting(on) {
+  if (!on) { cancelAnimationFrame(waiting.id); waiting.id = 0; return; }
+  if (waiting.id) return;
+  const paint = (now) => {
+    const { W, H } = S;
+    if (!waiting.list || waiting.W !== W || waiting.H !== H) {
+      let seed = 7;
+      const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      const make = (depth) => {
+        const kids = depth ? Array.from({ length: 4 + Math.floor(random() * 4) }, () => make(depth - 1)) : null;
+        return { t: depth ? 'd' : 'f', s: 1 + random() ** 3 * 14, c: 6, n: '', ch: kids?.sort((a, b) => b.s - a.s) };
+      };
+      Object.assign(waiting, { list: arrange(make(2), W, H).filter((n) => n.t === 'f'), W, H });
+    }
+    clearMap();
+    const sweep = Motion.enabled ? ((now / 1500) % 1.6) * (W + H) - 0.3 * (W + H) : -1e4;
+    for (const n of waiting.list) {
+      const distance = Math.abs(n.x + n.w / 2 + n.y + n.h / 2 - sweep) / (0.22 * (W + H));
+      ctx.globalAlpha = 0.06 + 0.12 * Math.max(0, 1 - distance);
+      ctx.fillStyle = PAL.text;
+      box(ctx, n.x, n.y, n.w - 3, n.h - 3, Math.min(5, n.w / 5, n.h / 5));
+    }
+    ctx.globalAlpha = 1;
+    waiting.id = Motion.enabled ? requestAnimationFrame(paint) : 0;
+  };
+  waiting.id = requestAnimationFrame(paint);
+}
+
+/* ================================================================ 悬停、选中 */
+/* 悬停框从上一个方框滑到下一个，眼睛更容易跟上 */
+const pointer = { at: null, stop: null };
+const flash = { node: null, t: 1, stop: null };
+
+function strokeBox([bx, by, bw, bh], color, width, halo) {
+  const [x, y, w, h] = snapBox(bx, by, bw, bh);
+  const outline = (inset, size) => {
+    octx.lineWidth = size;
+    octx.beginPath();
+    const r = w >= 14 && h >= 14 ? 4 : 0;
+    if (octx.roundRect) octx.roundRect(x + inset, y + inset, Math.max(0, w - inset * 2), Math.max(0, h - inset * 2), r);
+    else octx.rect(x + inset, y + inset, w - inset * 2, h - inset * 2);
+    octx.stroke();
+  };
+  if (halo) { octx.strokeStyle = halo; outline(width / 2, width + 2); }
+  octx.strokeStyle = color;
+  outline(width / 2, width);
+}
+const visible = (n) => n && n.w > 0 && n.layoutVersion === layoutVersion;
 
 function drawOverlay() {
   const { W, H, dpr } = S;
   octx.setTransform(dpr, 0, 0, dpr, 0, 0);
   octx.clearRect(0, 0, W, H);
-  const hv = S.hover;
-  if (hv && hv.parent && hv.t !== 'd') strokeNode(hv.parent, PAL.hoverParent, 1);
-  if (S.selected && (!S.fullIndex || S.selected.layoutVersion === layoutVersion)) {
-    strokeNode(S.selected, PAL.sel, 2, PAL.selHalo);
-  }
-  if (hv && hv !== S.selected) strokeNode(hv, PAL.hover, 1.5);
-  if (S.flash) {
-    const t = (performance.now() - S.flash.t0) / 900;
-    if (t < 1 && S.flash.node.w > 0 && (!S.fullIndex || S.flash.node.layoutVersion === layoutVersion)) {
-      const [x, y, w, h] = snap(S.flash.node);
-      const grow = (1 - t) * 10;
-      octx.strokeStyle = PAL.sel;
-      octx.globalAlpha = 1 - t;
-      octx.lineWidth = 2;
-      octx.strokeRect(x - grow, y - grow, w + grow * 2, h + grow * 2);
+  if (move) return;      // 方框还在移动，框线会对不上
+  const hv = S.hover, at = boxOf;
+  if (visible(hv) && hv.parent && hv.t !== 'd') strokeBox(at(hv.parent), PAL.hoverParent, 1);
+  if (visible(S.selected)) strokeBox(at(S.selected), PAL.sel, 2, PAL.selHalo);
+  if (visible(hv) && hv !== S.selected) strokeBox(pointer.at || at(hv), PAL.hover, 1.5);
+  if (flash.t < 1 && visible(flash.node)) {
+    const [x, y, w, h] = at(flash.node);
+    for (const start of [0, 0.35]) {
+      const t = (flash.t - start) / 0.65;
+      if (t <= 0 || t >= 1) continue;
+      const grow = Motion.ease.out(t) * 14;
+      octx.globalAlpha = (1 - t) * 0.9;
+      strokeBox([x - grow, y - grow, w + grow * 2, h + grow * 2], PAL.sel, 2);
       octx.globalAlpha = 1;
-      requestAnimationFrame(drawOverlay);
-    } else {
-      S.flash = null;
     }
   }
+}
+
+function setHover(n) {
+  if (n === S.hover) return;
+  const from = pointer.at || (visible(S.hover) ? boxOf(S.hover) : null);
+  S.hover = n;
+  overlay.style.cursor = n && n.t === 'd' && n !== S.tree ? 'zoom-in' : 'default';
+  pointer.stop?.();
+  pointer.at = null;
+  if (!n || !from || move) { drawOverlay(); return; }
+  pointer.stop = Motion.run(110, (t) => {
+    pointer.at = t < 1 ? between(from, boxOf(n), Motion.ease.out(t)) : null;
+    drawOverlay();
+  });
+}
+
+/** 用扩散的框线指出一个方框，用于搜索、最大文件和 AI 助手的定位。 */
+function pointOut(n) {
+  if (!n) return;
+  flash.stop?.();
+  flash.node = n;
+  flash.stop = Motion.run(1100, (t) => { flash.t = t; drawOverlay(); });
 }
 
 function hit(x, y) {
@@ -536,56 +735,19 @@ function resize() {
     c.width = Math.round(S.W * S.dpr);
     c.height = Math.round(S.H * S.dpr);
   }
+  repaint();
+}
+
+/** 尺寸或颜色变化后立即重画，不做过渡。 */
+function repaint() {
   for (const P of PAL.cls) P.pat = null;
+  stopMove();
   layout();
   render();
+  if (S.selectedPath) S.selected = findByPath(S.selectedPath) || S.selected;
 }
 
 /* ================================================================ 视图切换 */
-function zoomInAnim(n) {
-  if (!n || !(n.w > 0)) return Promise.resolve();
-  const snapC = document.createElement('canvas');
-  snapC.width = map.width; snapC.height = map.height;
-  snapC.getContext('2d').drawImage(map, 0, 0);
-  octx.setTransform(1, 0, 0, 1, 0, 0);
-  octx.clearRect(0, 0, overlay.width, overlay.height);
-  const { W, H, dpr } = S;
-  const t0 = performance.now(), D = 240;
-  return new Promise((res) => {
-    const frame = (now) => {
-      const t = Math.min(1, (now - t0) / D);
-      const e = 1 - (1 - t) ** 3;
-      const sx = n.x * e, sy = n.y * e, sw = W + (n.w - W) * e, sh = H + (n.h - H) * e;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(snapC, sx * dpr, sy * dpr, sw * dpr, sh * dpr, 0, 0, map.width, map.height);
-      if (t < 1) requestAnimationFrame(frame); else res();
-    };
-    requestAnimationFrame(frame);
-  });
-}
-
-function zoomOutAnim(oldSnap, n) {
-  if (!oldSnap || !n || !(n.w > 0)) return;
-  const newSnap = document.createElement('canvas');
-  newSnap.width = map.width; newSnap.height = map.height;
-  newSnap.getContext('2d').drawImage(map, 0, 0);
-  const { W, H, dpr } = S;
-  const t0 = performance.now(), D = 240;
-  const frame = (now) => {
-    const t = Math.min(1, (now - t0) / D);
-    const e = 1 - (1 - t) ** 3;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(newSnap, 0, 0);
-    const x = n.x * e, y = n.y * e, w = W + (n.w - W) * e, h = H + (n.h - H) * e;
-    ctx.globalAlpha = 1 - e * 0.85;
-    ctx.drawImage(oldSnap, x * dpr, y * dpr, w * dpr, h * dpr);
-    ctx.globalAlpha = 1;
-    if (t < 1) requestAnimationFrame(frame); else render();
-  };
-  requestAnimationFrame(frame);
-}
-
 let busyTimer = 0;
 async function loadView(path, opts = {}) {
   if (!S.fullIndex) return loadTree(path, opts);
@@ -602,49 +764,41 @@ async function loadView(path, opts = {}) {
 async function loadTree(path, opts) {
   const seq = ++S.fetchSeq;
   const frac = Math.min(0.01, Math.max(1e-6, MIN_PX_AREA / (S.W * S.H)));
-  const req = api(`/api/tree?path=${encodeURIComponent(path)}&frac=${frac}`);
   if (!opts.live) {
     clearTimeout(busyTimer);
     busyTimer = setTimeout(() => { $('busy').textContent = L('正在加载…', 'Loading…'); $('busy').hidden = false; }, 350);
   }
-  const anim = opts.zoomFrom ? zoomInAnim(opts.zoomFrom) : null;
   let data;
   try {
-    data = await req;
+    data = await api(`/api/tree?path=${encodeURIComponent(path)}&frac=${frac}`);
   } catch (e) {
     if (!opts.live) toast(e.message);
-    if (anim) { await anim; render(); }
     return false;
   } finally {
     if (!opts.live) { clearTimeout(busyTimer); $('busy').hidden = true; }
   }
-  if (anim) await anim;
   if (seq !== S.fetchSeq) return false;
 
-  let oldSnap = null;
-  if (opts.zoomOut) {
-    oldSnap = document.createElement('canvas');
-    oldSnap.width = map.width; oldSnap.height = map.height;
-    oldSnap.getContext('2d').drawImage(map, 0, 0);
-  }
   const view = S.fullIndex ? { path, frac, size: data.tree.s, threshold: Math.max(1, Math.floor(data.tree.s * frac)) } : null;
-  applyTree(data, view);
+  applyTree(data, view, opts.live);
   if (S.fullIndex) {
     refreshLargest(data.state, opts.live);
+    refreshAgents(data.state, opts.live);
     if (opts.selectFile) selectIndexedFile(opts.selectFile);
     else if (opts.selectRoot) select(S.tree);
   }
-  if (opts.zoomOut) zoomOutAnim(oldSnap, findByPath(opts.zoomOut));
   return true;
 }
 
-function applyTree(data, view) {
+function applyTree(data, view, live) {
   const viewChanged = data.path !== S.viewPath;
   const clearGroup = viewChanged && S.fullIndex && S.selected?.t === 'a';
   if (viewChanged && S.fullIndex) {
     S.largest = null;
     S.largestRequest = null;
   }
+  const before = capture();
+  showWaiting(false);
   S.root = data.root;
   S.viewPath = data.path;
   S.totals = data.totals;
@@ -653,8 +807,11 @@ function applyTree(data, view) {
   layout();
   if (clearGroup) select(null);
   else S.selected = findByPath(S.selectedPath) || (S.selected && S.selected.path === S.selectedPath ? S.selected : null);
+  pointer.stop?.();
+  pointer.at = null;
   S.hover = S.mouse ? hit(S.mouse.x, S.mouse.y) : null;
-  render();
+  if (data.tree.s > 0) transition(before, live);
+  else { stopMove(); render(); showWaiting(data.state === 'scanning'); }
   renderCrumbs();
   renderLegend();
   renderTop();
@@ -671,20 +828,19 @@ function enter(n) {
   if (!n) return;
   if (n.t !== 'd') n = n.parent;
   if (!n || n === S.tree) return;
-  loadView(n.path, { zoomFrom: n });
+  loadView(n.path);
 }
 
 function goUp() {
   if (!S.viewPath || !S.root || S.viewPath === S.root) return;
-  const from = S.viewPath;
-  loadView(parentPath(from), { zoomOut: from });
+  loadView(parentPath(S.viewPath));
 }
 
 /* ================================================================ 面板 */
 function renderCrumbs() {
   const el = $('crumbs');
   el.innerHTML = '';
-  if (!S.root || !S.viewPath) return;
+  if (!S.root || !S.viewPath) { $('viewSize').textContent = ''; $('upBtn').disabled = true; return; }
   const parts = [{ label: S.root, path: S.root }];
   if (S.viewPath !== S.root) {
     const rel = S.viewPath.slice(S.root.endsWith(SEP) ? S.root.length : S.root.length + 1).split(SEP);
@@ -701,15 +857,15 @@ function renderCrumbs() {
     const b = document.createElement('button');
     b.textContent = pt.label;
     b.title = pt.path;
-    b.onclick = () => { if (pt.path !== S.viewPath) loadView(pt.path, { zoomOut: childToward(pt.path, S.viewPath) }); };
+    b.onclick = () => { if (pt.path !== S.viewPath) loadView(pt.path); };
     el.appendChild(b);
   });
   el.scrollLeft = el.scrollWidth;
   $('upBtn').disabled = S.viewPath === S.root;
   const t = S.tree;
   $('viewSize').innerHTML = t
-    ? L(`<b>${fmtBytes(t.s)}</b> · ${fmtInt(t.nf)} 个文件 · ${fmtInt(t.nd)} 个文件夹`,
-      `<b>${fmtBytes(t.s)}</b> · ${fmtInt(t.nf)} ${pl(t.nf, 'file')} · ${fmtInt(t.nd)} ${pl(t.nd, 'folder')}`)
+    ? L(`<span>${fmtInt(t.nf)} 个文件</span><span>${fmtInt(t.nd)} 个文件夹</span><b>${fmtBytes(t.s)}</b>`,
+      `<span>${fmtInt(t.nf)} ${pl(t.nf, 'file')}</span><span>${fmtInt(t.nd)} ${pl(t.nd, 'folder')}</span><b>${fmtBytes(t.s)}</b>`)
     : '';
 }
 
@@ -717,25 +873,42 @@ function isReadingMft() {
   return S.status != null && S.status.state === 'scanning' && S.status.mft_records != null;
 }
 
+/* 图例的行只在类别或语言变化时重建，数值变化时原地更新，长条和数字才能平滑过渡 */
 function renderLegend() {
-  const ul = $('legend');
-  const reading = isReadingMft();
+  const ul = $('legend'), mix = $('mix');
   const classes = S.meta ? S.meta.classes : [];
-  const tot = S.totals || classes.map(() => 0);
-  const sum = tot.reduce((a, b) => a + Math.max(0, b), 0);
+  const order = LEGEND_ORDER.filter((id) => classes[id]);
+  const key = LANG + order.join();
+  if (ul.dataset.key !== key) {
+    ul.dataset.key = key;
+    ul.innerHTML = order.map((id) => `<li data-c="${id}" title="${esc(classes[id].desc)}">
+      <span class="sw" style="background:${clsVar(id)}"></span><span class="lb">${esc(classes[id].label)}</span>
+      <span class="sz"></span><span class="pc"></span></li>`).join('');
+    mix.innerHTML = order.map((id) => `<i data-c="${id}" style="background:${clsVar(id)}"></i>`).join('');
+  }
+  const reading = isReadingMft();
+  const tot = S.totals || [];
+  const size = (id) => Math.max(0, tot[id] || 0);
+  const sum = order.reduce((all, id) => all + size(id), 0);
+  for (const id of order) {
+    const row = ul.querySelector(`[data-c="${id}"]`);
+    if (reading) row.querySelector('.sz').textContent = '—';
+    else Motion.count(row.querySelector('.sz'), size(id), fmtBytes);
+    row.querySelector('.pc').textContent = reading ? '' : pct(size(id), sum);
+    mix.querySelector(`[data-c="${id}"]`).style.width = `${!reading && sum ? (size(id) / sum) * 100 : 0}%`;
+  }
+  renderLegendClasses();
+}
+
+function renderLegendClasses() {
   const hl = activeHL();
-  ul.innerHTML = classes.map((c) => {
-    const v = Math.max(0, tot[c.id] || 0);
-    const cls = [S.pinned === c.id ? 'active' : '', hl != null && hl !== c.id ? 'dimmed' : ''].join(' ');
-    const size = reading ? '— · —' : `${fmtBytes(v)} · ${pct(v, sum)}`;
-    const width = !reading && sum ? (v / sum) * 100 : 0;
-    return `<li data-c="${c.id}" class="${cls}" title="${esc(c.desc)}">
-      <span class="sw" style="background:${clsVar(c.id)}"></span>
-      <span class="lb">${esc(c.label)}</span>
-      <span class="sz">${size}</span>
-      <span class="meter"><i style="width:${width}%;background:${clsVar(c.id)}"></i></span>
-    </li>`;
-  }).join('');
+  const dimmed = (c) => typeof hl === 'number' && hl !== c;
+  for (const el of $('legend').children) {
+    const c = +el.dataset.c;
+    el.classList.toggle('active', S.pinned === c);
+    el.classList.toggle('dimmed', dimmed(c));
+  }
+  for (const el of $('mix').children) el.classList.toggle('dimmed', dimmed(+el.dataset.c));
 }
 
 function refreshLargest(state, live) {
@@ -757,6 +930,107 @@ function refreshLargest(state, live) {
     request.pending = false;
     if (S.largestRequest === request) renderTop();
   });
+}
+
+/* ---- AI 助手留下的文件：按工具汇总，展开看各种用途 ---- */
+function refreshAgents(state, live) {
+  if (!S.meta?.agents || (state === 'scanning' && isReadingMft())) return;
+  const path = S.viewPath;
+  const started = performance.now();
+  const previous = S.agentsRequest;
+  if (live && state === 'scanning' && previous?.path === path && (previous.pending || started - previous.started < 1200)) return;
+  const request = { path, started, pending: true };
+  S.agentsRequest = request;
+  api(`/api/agents?path=${encodeURIComponent(path)}`).then((data) => {
+    if (S.agentsRequest === request) { S.agents = data; renderAgents(); }
+  }).catch(() => {
+    if (S.agentsRequest === request) { S.agents = null; renderAgents(); }
+  }).finally(() => { request.pending = false; });
+}
+
+function renderAgents() {
+  const panel = $('agentsPanel'), ul = $('agents'), data = S.agents;
+  const tools = data ? data.tools.filter((tool) => tool.bytes > 0) : [];
+  panel.hidden = !tools.length;
+  if (!tools.length) { ul.innerHTML = ''; return; }
+  Motion.count($('agentsTotal'), data.bytes, fmtBytes);
+  const shown = S.allTools ? tools : tools.slice(0, 4);
+  const most = tools[0].bytes;
+  const index = (key) => S.meta.agents.findIndex((agent) => agent.key === key);
+  ul.innerHTML = shown.map((tool) => {
+    const open = S.openTool === tool.agent;
+    const share = (bytes) => `${(bytes / most) * 100}%`;
+    return `<li data-tool="${index(tool.agent)}">
+      <button type="button" class="agent-row" data-key="${esc(tool.agent)}" aria-expanded="${open}">
+        <span class="nm">${esc(tool.name)}${tool.retired ? `<span class="retired">${L('已停止服务', 'discontinued')}</span>` : ''}</span>
+        <span class="sz">${fmtBytes(tool.bytes)}</span>
+        <svg class="chev" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="bar"><i style="width:${share(tool.bytes - tool.cleanable_bytes)};background:${clsVar(AGENT)}"></i><i style="width:${share(tool.cleanable_bytes)};background:${clsVar(CACHE)}"></i></span>
+      </button>
+      <div class="agent-parts${open ? ' open' : ''}"><ul>${tool.parts.filter((part) => part.bytes > 0).map((part) => `<li>
+        <button type="button" class="agent-part" data-path="${esc(part.path || '')}" title="${esc(part.path || '')}\n${esc(part.advice)}">
+          <span class="dot" style="background:${clsVar(CLASS_KEYS.indexOf(part.category))}"></span>
+          <span>${esc(part.label)}${part.safety === 'safe_to_clean' ? ` <span class="safe">${L('可清理', 'cleanable')}</span>` : ''}</span>
+          <span class="sz">${fmtBytes(part.bytes)}</span>
+        </button></li>`).join('')}</ul></div>
+    </li>`;
+  }).join('');
+  const cleanable = tools.reduce((all, tool) => all + tool.cleanable_bytes, 0);
+  if (cleanable > 0) {
+    ul.insertAdjacentHTML('beforeend', `<li class="agents-note">${L(
+      `其中 ${fmtBytes(cleanable)} 是缓存和临时文件，通常可以清理。会话记录删掉就找不回来了。`,
+      `${fmtBytes(cleanable)} of this is caches and temporary files, usually safe to clean. Conversations cannot be recovered once deleted.`)}</li>`);
+  }
+  const more = $('agentsMore');
+  more.hidden = tools.length <= 4;
+  more.textContent = S.allTools ? L('收起', 'Show fewer') : L(`显示全部 ${tools.length} 个`, `Show all ${tools.length}`);
+}
+
+function bindAgents() {
+  const ul = $('agents');
+  ul.addEventListener('click', (e) => {
+    const part = e.target.closest('.agent-part');
+    if (part) { if (part.dataset.path) showPath(part.dataset.path); return; }
+    const row = e.target.closest('.agent-row');
+    if (!row) return;
+    const open = S.openTool !== row.dataset.key;
+    S.openTool = open ? row.dataset.key : null;
+    for (const other of ul.querySelectorAll('.agent-row')) {
+      const mine = open && other === row;
+      other.setAttribute('aria-expanded', mine);
+      other.nextElementSibling.classList.toggle('open', mine);
+    }
+  });
+  ul.addEventListener('mouseover', (e) => {
+    const li = e.target.closest('li[data-tool]');
+    S.hl = li ? `tool:${li.dataset.tool}` : null;
+    highlight();
+  });
+  ul.addEventListener('mouseleave', () => { S.hl = null; highlight(); });
+  $('agentsMore').onclick = () => { S.allTools = !S.allTools; renderAgents(); };
+}
+
+/** 跳到某个文件或文件夹：在上级里显示它，能看出和周围的大小对比；太小看不清时直接进入。 */
+async function showPath(path) {
+  let info;
+  try {
+    info = await api(`/api/info?path=${encodeURIComponent(path)}`);
+  } catch (e) { toast(e.message); return null; }
+  $('welcome').hidden = true;
+  const target = info.path;
+  const isRoot = target === S.root;
+  const parent = isRoot ? target : parentPath(target);
+  if (S.viewPath !== parent) await loadView(parent);
+  let n = findByPath(target);
+  if ((!n || !(n.w > 4 && n.h > 4)) && info.type === 'dir' && !isRoot) {
+    await loadView(target);
+    n = S.tree;
+  }
+  if (n) {
+    select(n);
+    pointOut(n);
+  }
+  return target;
 }
 
 function renderTop() {
@@ -794,7 +1068,7 @@ function renderTop() {
   ol.querySelectorAll('li').forEach((li) => {
     const f = top[+li.dataset.i];
     li.onclick = S.fullIndex ? () => selectIndexedFile(f)
-      : () => { select(f); S.flash = { node: f, t0: performance.now() }; drawOverlay(); };
+      : () => { select(f); pointOut(f); };
   });
 }
 
@@ -806,6 +1080,8 @@ const WARN = {
   2: null,   // 见 OS_TEXT.system
   3: ['配置文件：删除会丢失相应程序的设置。', 'Settings file: deleting it loses that program\'s settings.'],
   5: ['缓存/临时文件：一般可以清理，程序会按需重新生成。', 'Cache / temporary file: usually safe to clean; programs recreate it when needed.'],
+  7: ['AI 助手留下的数据：不影响系统，但可能包含对话历史、记忆或没提交的改动，确认不需要再删。',
+    'Left by an AI agent: the system does not need it, but it can hold chat history, memory or uncommitted work. Delete only what you no longer need.'],
 };
 const warnText = (c) => (c === 2 ? osText().system : WARN[c] ? L(WARN[c][0], WARN[c][1]) : '');
 
@@ -863,6 +1139,7 @@ function renderDetail(n, info) {
   const isDir = n.t === 'd';
   const parentSize = n.parent ? n.parent.s : n.s;
   const rows = [];
+  if (info && info.kind) rows.push([L('类型', 'Type'), esc(info.kind)]);
   const flen = info && info.apparent != null && Math.abs(info.apparent - n.s) > 4096
     ? L(`（文件长度 ${fmtBytes(info.apparent)}）`, ` (file length ${fmtBytes(info.apparent)})`) : '';
   rows.push([L('大小', 'Size'), `${fmtBytes(n.s)}${flen}`]);
@@ -874,6 +1151,8 @@ function renderDetail(n, info) {
   }
   if (info && info.mtime) rows.push([L('修改时间', 'Modified'), info.mtime]);
   if (info && info.mode) rows.push([L('权限', 'Permissions'), info.owner ? `${info.mode} ${esc(info.owner)}:${esc(info.group)}` : info.mode]);
+  if (info && info.agent) rows.push([L('AI 工具', 'AI tool'), `${esc(info.agent.name)}${info.agent.retired ? L('（已停止服务）', ' (discontinued)') : ''}`]);
+  else if (info && info.app) rows.push([L('所属程序', 'App'), esc(info.app)]);
   const pkg = (info && info.pkg) || n.pk;
   if (pkg) rows.push([L('软件包', 'Package'), esc(pkg)]);
   if (info && info.mount) {
@@ -881,10 +1160,11 @@ function renderDetail(n, info) {
       `${esc(info.mount.source)} (${esc(info.mount.fstype)})`)]);
   }
 
-  let badges = `<span class="badge" style="color:${clsVar(c)}"><span class="dot" style="background:${clsVar(c)}"></span>${esc(clsLabel(c))}</span>`;
+  const badge = (id) => `<span class="badge"><span class="dot" style="background:${clsVar(id)}"></span>${esc(clsLabel(id))}</span>`;
+  let badges = badge(c);
   const sc = info ? info.static_cls : n.sc;
   if (c === RUNNING && sc != null && sc !== RUNNING) {
-    badges += ` <span class="badge" style="color:${clsVar(sc)}"><span class="dot" style="background:${clsVar(sc)}"></span>${esc(clsLabel(sc))}</span>`;
+    badges += badge(sc);
   }
 
   let procs = '';
@@ -897,19 +1177,24 @@ function renderDetail(n, info) {
   let running = '';
   const rc = info ? info.running : n.r;
   if (isDir && rc) {
-    running = `<p class="why" style="color:${clsVar(RUNNING)}">● ${L(`其中有 ${fmtInt(rc)} 个文件正被运行中的程序使用`,
+    running = `<p class="why"><span class="dot" style="background:${clsVar(RUNNING)}"></span> ${L(`其中有 ${fmtInt(rc)} 个文件正被运行中的程序使用`,
       `${fmtInt(rc)} ${pl(rc, 'file')} inside ${rc === 1 ? 'is' : 'are'} in use by running programs`)}</p>`;
   }
 
   const warnCls = c === RUNNING ? RUNNING : (sc != null ? sc : c);
   let warn = warnText(c) || warnText(warnCls);
   if (warn && (c === 2 || sc === 2) && pkg && !isDir) warn += uninstallHint(pkg);
+  if (info && info.kept) {
+    const kept = fmtBytes(info.kept);
+    warn = L(`这个缓存文件夹里有 ${kept} 不是缓存（例如下载的模型、设置或个人文件）。不要整个删除，进去只清理绿色的部分。`,
+      `${kept} inside this cache folder is not cache (downloaded models, settings or personal files, for example). Do not delete it as a whole: open it and clean only the green parts.`);
+  }
   if (info && info.denied) {
     warn = L(`没有权限读取此文件夹的内容，大小未计入。${osText().elevate}。`,
       `No permission to read this folder; its size is not counted. ${cap(osText().elevate)}.`);
   }
   const warnHtml = warn
-    ? `<div class="warn" style="background:color-mix(in srgb, ${clsVar(warnCls)} 14%, transparent);border-left:3px solid ${clsVar(warnCls)}">${warn}</div>`
+    ? `<div class="warn" style="--c:${clsVar(warnCls)}"><span class="dot" style="background:${clsVar(warnCls)}"></span><div>${warn}</div></div>`
     : '';
 
   const canEnter = isDir && n !== S.tree;
@@ -918,7 +1203,7 @@ function renderDetail(n, info) {
   $('detail').innerHTML = `
     <div class="d-name">${esc(n.depth === 0 && n.path === S.root ? n.path : n.n)}</div>
     <div class="d-path">${esc(n.path)}</div>
-    <div>${badges}</div>
+    <div class="badges">${badges}</div>
     ${info && info.reason ? `<p class="why">${esc(info.reason)}</p>` : '<p class="why">&nbsp;</p>'}
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
     ${running}${procs}${warnHtml}
@@ -947,10 +1232,7 @@ function indexedFile(item) {
 function selectIndexedFile(file) {
   const drawn = findByPath(file.path);
   select(drawn || file);
-  if (drawn) {
-    S.flash = { node: drawn, t0: performance.now() };
-    drawOverlay();
-  }
+  if (drawn) pointOut(drawn);
 }
 
 function openContainingFolder(file) {
@@ -1097,6 +1379,8 @@ function bindNameSearch() {
 
 function resetIndexQueries() {
   S.largest = null; S.largestRequest = null; S.navigation = null;
+  S.agents = null; S.agentsRequest = null;
+  renderAgents();
   S.fetchSeq++;
   closeNameSearch(true);
 }
@@ -1122,7 +1406,25 @@ function fallbackCopy(s, done) {
 function showTooltip(n, cx, cy) {
   const tip = $('tooltip');
   if (!n) { tip.hidden = true; S.tooltipShown = false; return; }
+  const wrap = $('mapwrap').getBoundingClientRect();
+  if (S.tooltipNode !== n || tip.hidden) {
+    S.tooltipNode = n;
+    tip.innerHTML = tooltipHtml(n);
+    tip.hidden = false;
+    S.tooltipSize = [tip.offsetWidth, tip.offsetHeight];
+  }
+  S.tooltipShown = true;
+  const [tw, th] = S.tooltipSize;
+  let x = cx - wrap.left + 16, y = cy - wrap.top + 18;
+  if (x + tw > wrap.width - 6) x = Math.max(6, cx - wrap.left - tw - 14);
+  if (y + th > wrap.height - 6) y = Math.max(6, cy - wrap.top - th - 14);
+  tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+}
+
+function tooltipHtml(n) {
   const parentSize = n.parent ? n.parent.s : n.s;
+  const row = (key, value) => `<div class="t-row"><span class="k">${key}</span><span>${value}</span></div>`;
+  const dot = (id) => `<span class="dot" style="background:${clsVar(id)}"></span>`;
   const lines = [];
   let name, path;
   if (n.t === 'a') {
@@ -1132,30 +1434,24 @@ function showTooltip(n, cx, cy) {
     name = n.depth === 0 && n.path === S.root ? n.path : n.n;
     path = n.path;
   }
-  lines.push(`<div class="t-row"><span class="t-size"><b>${fmtBytes(n.s)}</b></span>
-    ${n.parent ? `<span class="k">· ${L(`占上级 ${pct(n.s, parentSize)}`, `${pct(n.s, parentSize)} of parent`)}</span>` : ''}
-    ${S.tree && n !== S.tree && n.parent !== S.tree ? `<span class="k">· ${L(`占视图 ${pct(n.s, S.tree.s)}`, `${pct(n.s, S.tree.s)} of view`)}</span>` : ''}</div>`);
-  let tag = `<span class="tag" style="color:${clsVar(n.c)}"><span class="dot" style="background:${clsVar(n.c)}"></span>${esc(clsLabel(n.c))}</span>`;
-  if (n.c === RUNNING && n.sc != null) tag += `<span class="k">· ${L(`本身属于${esc(clsLabel(n.sc))}`, `otherwise ${esc(clsLabel(n.sc))}`)}</span>`;
-  lines.push(`<div class="t-row">${tag}</div>`);
-  if (n.p) lines.push(`<div class="t-row"><span class="k">${L('使用者', 'Used by')}</span><span>${esc(n.p)}</span></div>`);
-  if (n.pk) lines.push(`<div class="t-row"><span class="k">${L('软件包', 'Package')}</span><span>${esc(n.pk)}</span></div>`);
+  const share = n.parent ? `<span class="k">${L(`占上级 ${pct(n.s, parentSize)}`, `${pct(n.s, parentSize)} of parent`)}</span>` : '';
+  const ofView = S.tree && n !== S.tree && n.parent !== S.tree
+    ? `<span class="k">${L(`占视图 ${pct(n.s, S.tree.s)}`, `${pct(n.s, S.tree.s)} of view`)}</span>` : '';
+  lines.push(`<div class="t-row"><b class="t-size">${fmtBytes(n.s)}</b>${share}${ofView}</div>`);
+  const also = n.c === RUNNING && n.sc != null
+    ? `<span class="k">${L(`本身属于${esc(clsLabel(n.sc))}`, `otherwise ${esc(clsLabel(n.sc))}`)}</span>` : '';
+  lines.push(`<div class="t-row"><span class="tag">${dot(n.c)}${esc(clsLabel(n.c))}</span>${also}</div>`);
+  const tool = S.meta?.agents?.[toolOf(n)];
+  if (tool) lines.push(row(L('AI 工具', 'AI tool'), esc(tool.name)));
+  if (n.p) lines.push(row(L('使用者', 'Used by'), esc(n.p)));
+  if (n.pk) lines.push(row(L('软件包', 'Package'), esc(n.pk)));
   if (n.t === 'd') {
-    lines.push(`<div class="t-row"><span class="k">${L('包含', 'Contains')}</span><span>${L(`${fmtInt(n.nf)} 个文件 · ${fmtInt(n.nd)} 个文件夹`,
-      `${fmtInt(n.nf)} ${pl(n.nf, 'file')} · ${fmtInt(n.nd)} ${pl(n.nd, 'folder')}`)}</span></div>`);
-    if (n.r) lines.push(`<div class="t-row" style="color:${clsVar(RUNNING)}">● ${L(`${fmtInt(n.r)} 个文件正在被使用`, `${fmtInt(n.r)} ${pl(n.r, 'file')} in use`)}</div>`);
+    lines.push(row(L('包含', 'Contains'), L(`${fmtInt(n.nf)} 个文件，${fmtInt(n.nd)} 个文件夹`,
+      `${fmtInt(n.nf)} ${pl(n.nf, 'file')}, ${fmtInt(n.nd)} ${pl(n.nd, 'folder')}`)));
+    if (n.r) lines.push(`<div class="t-row">${dot(RUNNING)}<span>${L(`${fmtInt(n.r)} 个文件正在被使用`, `${fmtInt(n.r)} ${pl(n.r, 'file')} in use`)}</span></div>`);
     if (n.fl & 2) lines.push(`<div class="t-row"><span class="k">${L('独立分区的挂载点', 'Mount point of another partition')}</span></div>`);
   }
-  tip.innerHTML = `<div class="t-name">${esc(name)}</div><div class="t-path">${esc(path)}</div>${lines.join('')}`;
-  tip.hidden = false;
-  S.tooltipShown = true;
-  const wrap = $('mapwrap').getBoundingClientRect();
-  const tw = tip.offsetWidth, th = tip.offsetHeight;
-  let x = cx - wrap.left + 16, y = cy - wrap.top + 18;
-  if (x + tw > wrap.width - 6) x = Math.max(6, cx - wrap.left - tw - 14);
-  if (y + th > wrap.height - 6) y = Math.max(6, cy - wrap.top - th - 14);
-  tip.style.left = `${x}px`;
-  tip.style.top = `${y}px`;
+  return `<div class="t-name">${esc(name)}</div><div class="t-path">${esc(path)}</div>${lines.join('')}`;
 }
 
 /* ================================================================ 状态与扫描 */
@@ -1164,7 +1460,7 @@ function renderStatus() {
   const el = $('status');
   updateMftUI();
   if (!s) return;
-  const sep = '<span class="sep">·</span>';
+  const sep = '<span class="sep"></span>';
   const bits = [];
   if (!s.ready) bits.push(L('正在读取软件包数据库…', 'Reading the package database…'));
   if (s.state === 'scanning' && s.mft_records != null) {
@@ -1174,7 +1470,7 @@ function renderStatus() {
   } else if (s.state === 'scanning') {
     bits.push(L(`正在扫描 <b>${fmtInt(s.files)}</b> 个文件`, `Scanning <b>${fmtInt(s.files)}</b> files`),
       `<b>${fmtBytes(s.bytes)}</b>`, L(`${s.elapsed.toFixed(1)} 秒`, `${s.elapsed.toFixed(1)} s`));
-    if (s.current) bits.push(`<span style="font-family:var(--mono)">${esc(s.current)}</span>`);
+    if (s.current) bits.push(`<span class="path">${esc(s.current)}</span>`);
   } else if (s.state === 'done' || s.state === 'cancelled') {
     const el2 = s.elapsed.toFixed(1);
     bits.push(L(`${s.state === 'done' ? '扫描完成' : '已停止'}：<b>${fmtInt(s.files)}</b> 个文件，<b>${fmtInt(s.dirs)}</b> 个文件夹，用时 ${el2} 秒`,
@@ -1215,8 +1511,8 @@ function renderStatus() {
     const relative = scanAge(saved.finished_at);
     const date = new Date(saved.finished_at * 1000).toLocaleString(L('zh-CN', 'en-US'));
     $('savedStatusNote').textContent = L(
-      `保存的结果 · ${relative}（${date}） · 数据可能已过时`,
-      `Saved result · ${relative} (${date}) · May be out of date`);
+      `这是${/^\d/.test(relative) ? ' ' : ''}${relative}保存的结果（${date}），数据可能已过时`,
+      `Saved ${relative} (${date}); it may be out of date`);
     $('savedRescan').textContent = L('重新扫描', 'Rescan');
     $('savedRescan').onclick = () => startScan(s.root);
     $('savedStatusDetails').innerHTML = bits.join(sep);
@@ -1241,6 +1537,7 @@ function updateMftUI() {
     renderLegend();
     renderTop();
   }
+  if (reading) { stopMove(); showWaiting(true); }
 }
 
 function updateScanUI() {
@@ -1248,6 +1545,7 @@ function updateScanUI() {
   $('progress').hidden = !scanning;
   $('cancelBtn').hidden = !scanning;
   $('scanBtn').textContent = scanning || (S.status && S.status.state !== 'idle') ? L('重新扫描', 'Rescan') : L('扫描', 'Scan');
+  if (!scanning) showWaiting(false);
 }
 
 function schedulePoll(ms) {
@@ -1331,26 +1629,8 @@ async function poll() {
 /* ================================================================ AI 助手 */
 async function runAgentCommand(cmd) {
   if (cmd.action !== 'show' || !cmd.path) return;
-  let info;
-  try {
-    info = await api(`/api/info?path=${encodeURIComponent(cmd.path)}`);
-  } catch (e) { return; }
-  $('welcome').hidden = true;
-  const path = info.path;
-  const isRoot = path === S.root;
-  // 在上级文件夹里显示它，这样能看出它和周围项目的大小对比
-  await loadView(isRoot ? path : parentPath(path));
-  let n = findByPath(path);
-  if ((!n || !(n.w > 4 && n.h > 4)) && info.type === 'dir' && !isRoot) {
-    await loadView(path);   // 在上级里太小看不清：直接进入它
-    n = S.tree;
-  }
-  if (n) {
-    select(n);
-    S.flash = { node: n, t0: performance.now() };
-    drawOverlay();
-  }
-  toast(L(`AI 助手：${cmd.note || `请看 ${path}`}`, `AI assistant: ${cmd.note || `look at ${path}`}`), 7000, true);
+  const path = await showPath(cmd.path);
+  if (path) toast(L(`AI 助手：${cmd.note || `请看 ${path}`}`, `AI assistant: ${cmd.note || `look at ${path}`}`), 7000);
 }
 
 function renderAgentBadge() {
@@ -1383,7 +1663,8 @@ function clearScanView() {
   if (S.fullIndex) resetIndexQueries();
   S.tree = null; S.viewPath = null; S.selected = null; S.selectedPath = null; S.totals = null;
   S.pinned = null; S.hl = null;
-  layout(); render(); select(null); renderLegend(); renderTop();
+  highlight();
+  stopMove(); layout(); render(); select(null); renderCrumbs(); renderLegend(); renderTop();
 }
 
 async function startScan(path) {
@@ -1400,6 +1681,7 @@ async function startScan(path) {
     return;
   }
   $('welcome').hidden = true;
+  showWaiting(true);
   $('pathInput').value = S.status.root;
   S.lastLive = 0;
   if (S.fullIndex) {
@@ -1508,8 +1790,8 @@ function renderOtherSavedScans(items) {
     <ul class="saved-list">${items.map((item) => `<li class="saved-item">
       <div class="saved-item-copy">
         <div class="saved-item-path">${esc(item.root)}</div>
-        <div class="saved-note">${scanAge(item.finished_at)} · ${fmtBytes(item.bytes)} ·
-          ${L(`${fmtInt(item.files)} 个文件`, `${fmtInt(item.files)} ${pl(item.files, 'file')}`)}</div>
+        <div class="saved-note">${L(`${scanAge(item.finished_at)}扫描，${fmtInt(item.files)} 个文件，${fmtBytes(item.bytes)}`,
+    `Scanned ${scanAge(item.finished_at)}: ${fmtInt(item.files)} ${pl(item.files, 'file')}, ${fmtBytes(item.bytes)}`)}</div>
       </div>
       ${savedScanActions(item)}
     </li>`).join('')}</ul>`;
@@ -1528,7 +1810,7 @@ function renderDisks() {
     else if (S.meta.os === 'macos' && d.path.startsWith('/Volumes/')) title = d.path.slice(9);
     return {
       path: d.path, title,
-      sub: win ? d.fstype.toUpperCase() : `${d.source} · ${d.fstype}`,
+      sub: win ? d.fstype.toUpperCase() : `${d.source} (${d.fstype})`,
       used: d.used, total: d.total, free: d.free,
     };
   });
@@ -1541,8 +1823,8 @@ function renderDisks() {
       <div class="d-top"><span class="d-path">${esc(c.title)}</span>${c.total ? `<span class="d-fs">${esc(c.path)}</span>` : ''}</div>
       <div class="d-sub">${esc(c.sub)}</div>
       ${c.total ? `<div class="d-bar"><i style="width:${(c.used / c.total) * 100}%"></i></div>
-      <div class="d-nums">${L(`已用 ${fmtBytes(c.used)} / ${fmtBytes(c.total)} · 剩余 ${fmtBytes(c.free)}`,
-        `${fmtBytes(c.used)} of ${fmtBytes(c.total)} used · ${fmtBytes(c.free)} free`)}</div>`
+      <div class="d-nums">${L(`已用 ${fmtBytes(c.used)} / ${fmtBytes(c.total)}，剩余 ${fmtBytes(c.free)}`,
+        `${fmtBytes(c.used)} of ${fmtBytes(c.total)} used, ${fmtBytes(c.free)} free`)}</div>`
     : `<div class="d-nums" style="margin-top:10px">${L('只扫描个人文件', 'Personal files only')}</div>`}
     </button>`;
     const item = saved.find((item) => i === cards.length - 1 ? item.card?.kind === 'home'
@@ -1569,23 +1851,140 @@ function renderDisks() {
   }
 }
 
+/* ================================================================ 欢迎页示意图 */
+/* 用虚构的数据画一张小地图，说明方框和颜色怎么看；打开页面时搭起来一次，之后静止 */
+const sample = { list: [], stop: null };
+const SAMPLE_TREE = () => {
+  const f = (n, s, c) => ({ t: 'f', n, s: s * 2 ** 30, c });
+  const d = (n, c, ch, extra) => ({ t: 'd', n, c, ch, s: ch.reduce((all, x) => all + x.s, 0), ...extra });
+  const tree = d('C:\\', 4, [
+    d(L('视频', 'Videos'), 4, [f(L('旅行.mp4', 'trip.mp4'), 15, 4), f(L('毕业典礼.mkv', 'graduation.mkv'), 9, 4), f('demo.mov', 5, 4)]),
+    d(L('程序', 'Programs'), 2, [f('game.pak', 17, 2), f('editor.exe', 6, 1), f('assets.bin', 6, 2)]),
+    d(L('缓存', 'Cache'), 5, [f('data_1', 7, 5), f('data_2', 4, 5), f('old.log', 3, 5)]),
+    d('.claude', 7, [f('sessions', 6, 7), f('worktrees', 4, 7)], { ag: 0 }),
+    f('hiberfil.sys', 9, 0),
+    d(L('设置', 'Settings'), 3, [f('keys', 2, 3), f('app.ini', 1.5, 3)]),
+  ]);
+  prep(tree, null, 'sample');
+  return tree;
+};
+
+function drawSample(animate) {
+  const canvas = $('sample');
+  const { width, height } = canvas.getBoundingClientRect();
+  sample.stop?.();
+  if (width < 60) return;
+  const g = canvas.getContext('2d');
+  canvas.width = Math.round(width * S.dpr);
+  canvas.height = Math.round(height * S.dpr);
+  sample.list = arrange(SAMPLE_TREE(), width, height);
+  sample.stop = Motion.run(animate ? 1500 : 0, (t) => {
+    g.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+    g.clearRect(0, 0, width, height);
+    g.textBaseline = 'middle';
+    sample.list.forEach((n, i) => {
+      const own = Motion.ease.out(Math.min(1, Math.max(0, (t - (i / sample.list.length) * 0.6) / 0.4)));
+      if (own <= 0) return;
+      const grow = 0.7 + 0.3 * own;
+      paintBox(g, n, ...snapBox(n.x + n.w * (1 - grow) / 2, n.y + n.h * (1 - grow) / 2, n.w * grow, n.h * grow), own, own === 1 ? 1 : 0, S.dpr);
+    });
+    g.globalAlpha = 1;
+  });
+}
+
+/* ================================================================ 菜单、主题 */
+const menus = [];
+function bindMenu(button, menu, onOpen) {
+  const close = (focus) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (focus) button.focus();
+  };
+  menus.push({ button, menu, close });
+  button.addEventListener('click', () => {
+    const open = menu.hidden;
+    menus.forEach((other) => other.close());
+    if (!open) return;
+    onOpen?.();
+    menu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+  });
+}
+const openMenu = () => menus.find(({ menu }) => !menu.hidden);
+
+function applyTheme(id) {
+  Theme.set(id);
+  refreshTheme();
+  saveSettings({ theme: Theme.choice, background: Theme.current.ui.bg });
+}
+
+function refreshTheme() {
+  buildPalette();
+  setFonts();
+  repaint();
+  if (!$('welcome').hidden) drawSample(false);
+  renderThemeMenu();
+}
+
+function saveSettings(body) {
+  api('/api/settings', body).then((saved) => {
+    if (saved.warning) toast(L(`设置没有保存：${saved.warning}`, `Settings were not saved: ${saved.warning}`));
+  }).catch((e) => toast(e.message));
+}
+
+function renderThemeMenu() {
+  const thumb = (theme) => [0, 4, 2, 5, 7, 3].map((id) => `<i style="background:${theme.cls[id]}"></i>`).join('');
+  const vars = (theme) => `--t-map:${theme.ui.map};--t-border:${theme.ui.border}`;
+  const card = (id, name, theme, extra = '') => `<button type="button" class="theme-card" role="radio"
+      aria-checked="${Theme.choice === id}" data-theme-id="${id}">
+      <span class="thumb" style="${vars(theme)}">${thumb(theme)}${extra}</span><span>${name}</span></button>`;
+  const light = Theme.resolve('paper'), dark = Theme.resolve('ink');
+  $('themeList').innerHTML = card('auto', L('跟随系统', 'System'), light, `<span class="half" style="${vars(dark)}">${thumb(dark)}</span>`)
+    + THEMES.map((theme) => card(theme.id, L(theme.name[0], theme.name[1]), theme)).join('');
+  for (const button of $('motionChoice').children) button.setAttribute('aria-checked', button.dataset.motion === Motion.setting);
+}
+
+function bindTheme() {
+  bindMenu($('themeBtn'), $('themeMenu'), renderThemeMenu);
+  $('themeList').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-theme-id]');
+    if (!card || card.dataset.themeId === Theme.choice) return;
+    // 用键盘选择时没有点击位置，从卡片中心展开
+    const r = card.getBoundingClientRect();
+    const [x, y] = e.clientX || e.clientY ? [e.clientX, e.clientY] : [r.left + r.width / 2, r.top + r.height / 2];
+    Motion.reveal(() => applyTheme(card.dataset.themeId), x, y);
+  });
+  // 方向键在卡片间移动，和单选按钮一致
+  $('themeList').addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[e.key];
+    const cards = [...$('themeList').children], at = cards.indexOf(document.activeElement);
+    if (!step || at < 0) return;
+    e.preventDefault();
+    cards[(at + step + cards.length) % cards.length].focus();
+  });
+  $('motionChoice').addEventListener('click', (e) => {
+    const button = e.target.closest('[data-motion]');
+    if (!button) return;
+    Motion.set(button.dataset.motion);
+    renderThemeMenu();
+    saveSettings({ motion: Motion.setting });
+  });
+  Theme.onSystemChange(refreshTheme);
+}
+
 /* ================================================================ 事件 */
 function bindEvents() {
   overlay.addEventListener('mousemove', (e) => {
     const r = overlay.getBoundingClientRect();
     S.mouse = { x: e.clientX - r.left, y: e.clientY - r.top, cx: e.clientX, cy: e.clientY };
     const n = hit(S.mouse.x, S.mouse.y);
-    if (n !== S.hover) {
-      S.hover = n;
-      drawOverlay();
-      overlay.style.cursor = n && n.t === 'd' && n !== S.tree ? 'zoom-in' : 'default';
-    }
+    setHover(n);
     showTooltip(n, e.clientX, e.clientY);
   });
   overlay.addEventListener('mouseleave', () => {
     S.mouse = null;
-    S.hover = null;
-    drawOverlay();
+    setHover(null);
     showTooltip(null);
   });
   overlay.addEventListener('click', (e) => {
@@ -1616,23 +2015,28 @@ function bindEvents() {
     } catch (e) { toast(e.message); }
   };
 
-  const legend = $('legend');
-  legend.addEventListener('mouseover', (e) => {
-    const li = e.target.closest('li');
-    if (!li) return;
-    const c = +li.dataset.c;
-    if (S.hl !== c) { S.hl = c; render(); renderLegendClasses(); }
-  });
-  legend.addEventListener('mouseleave', () => { S.hl = null; render(); renderLegendClasses(); });
-  legend.addEventListener('click', (e) => {
-    const li = e.target.closest('li');
-    if (!li) return;
-    const c = +li.dataset.c;
-    S.pinned = S.pinned === c ? null : c;
-    render();
-    renderLegendClasses();
-    reportUiState();
-  });
+  for (const el of [$('legend'), $('mix')]) {
+    el.addEventListener('mouseover', (e) => {
+      const row = e.target.closest('[data-c]');
+      if (!row) return;
+      S.hl = +row.dataset.c;
+      highlight();
+      renderLegendClasses();
+    });
+    el.addEventListener('mouseleave', () => { S.hl = null; highlight(); renderLegendClasses(); });
+    el.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-c]');
+      if (!row) return;
+      const c = +row.dataset.c;
+      S.pinned = S.pinned === c ? null : c;
+      highlight();
+      renderLegendClasses();
+      reportUiState();
+    });
+  }
+  bindAgents();
+  bindTheme();
+  bindMenu($('optionsBtn'), $('optionsMenu'));
 
   $('aiBtn').onclick = openAgentDialog;
   $('aiClose').onclick = () => $('aiDialog').close();
@@ -1642,8 +2046,14 @@ function bindEvents() {
   });
   $('langBtn').onclick = () => setLang(LANG === 'en' ? 'zh' : 'en');
 
+  document.addEventListener('pointerdown', (e) => {
+    const open = openMenu();
+    if (open && !open.menu.contains(e.target) && !open.button.contains(e.target)) open.close();
+  });
   document.addEventListener('keydown', (e) => {
-    if (e.target.closest('input, select, textarea')) return;
+    const open = openMenu();
+    if (open && e.key === 'Escape') { e.preventDefault(); open.close(true); return; }
+    if (e.target.closest('input, select, textarea, dialog')) return;
     if (S.fullIndex && e.target.closest('button') && e.key === 'Enter') return;
     if (e.key === 'Backspace' || e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) {
       e.preventDefault();
@@ -1654,17 +2064,10 @@ function bindEvents() {
   });
 
   let rt = 0;
-  new ResizeObserver(() => { cancelAnimationFrame(rt); rt = requestAnimationFrame(resize); }).observe($('mapwrap'));
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { buildPalette(); resize(); });
-}
-
-function renderLegendClasses() {
-  const hl = activeHL();
-  $('legend').querySelectorAll('li').forEach((li) => {
-    const c = +li.dataset.c;
-    li.classList.toggle('active', S.pinned === c);
-    li.classList.toggle('dimmed', hl != null && hl !== c);
-  });
+  new ResizeObserver(() => {
+    cancelAnimationFrame(rt);
+    rt = requestAnimationFrame(() => { resize(); if (!$('welcome').hidden) drawSample(false); });
+  }).observe($('mapwrap'));
 }
 
 /* 切换语言：保存到后台（下次启动和 AI 接口沿用），然后重画所有文字 */
@@ -1676,12 +2079,14 @@ async function setLang(lang) {
   LANG = lang;
   applyStaticLang();
   renderWelcome();
+  drawSample(false);
   renderLegend();
   renderTop();
   renderCrumbs();
   renderStatus();
   updateScanUI();
   renderAgentBadge();
+  renderThemeMenu();
   if (S.fullIndex) renderNameSearch();
   select(S.selected && S.selected.path === S.selectedPath ? S.selected : null);
   if (S.viewPath) await loadView(S.viewPath, { live: true });   // 方框里的文字和进程说明
@@ -1701,6 +2106,7 @@ function supportsFullIndex(meta) {
 async function init() {
   applyStaticLang();
   buildPalette();
+  setFonts();
   bindEvents();
   resize();
   $('detail').innerHTML = detailPlaceholder();
@@ -1719,7 +2125,7 @@ async function init() {
   S.fullIndex = supportsFullIndex(S.meta);
   if (S.fullIndex) bindNameSearch();
   document.documentElement.dataset.os = S.meta.os;
-  $('version').textContent = `v${S.meta.version}`;
+  $('version').textContent = S.meta.version;
   if (!S.status || S.status.state === 'idle') $('pathInput').value = S.meta.system_root;
   renderWelcome();
   renderLegend();
@@ -1736,8 +2142,9 @@ async function init() {
     const ok = want && await loadView(want);
     if (!ok) await loadView(S.status.root);
     S.wasScanning = S.status.state === 'scanning';
-  } else if (S.fullIndex) {
-    refreshSavedScans();
+  } else {
+    drawSample(true);
+    if (S.fullIndex) refreshSavedScans();
   }
   poll();
 }

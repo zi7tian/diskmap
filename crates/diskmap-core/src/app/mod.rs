@@ -57,9 +57,11 @@ struct Session {
 
 impl Session {
     fn new(scan: Scan, initial_processes: Arc<procinfo::Snapshot>) -> Self {
+        let view = ViewCache::with_snapshot(initial_processes.clone())
+            .with_classifier(scan.classifier().clone());
         Self {
             scan,
-            view: Mutex::new(ViewCache::with_snapshot(initial_processes.clone())),
+            view: Mutex::new(view),
             retained_processes: initial_processes,
             responses: Mutex::new(tree::TreeResponses::default()),
         }

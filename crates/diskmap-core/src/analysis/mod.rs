@@ -3,6 +3,7 @@
 //! 不依赖 app、server 或 view。每次请求取得一次 [`Source::snapshot`]，嵌套查询共用
 //! 同一份索引读锁、进度和进程快照。JSON 已按当前 i18n::scope 翻译；应在执行线程设置语言。
 
+mod agents;
 mod metadata;
 mod query;
 mod report;
@@ -159,6 +160,10 @@ pub fn cleanup(
 ) -> Result<Value> {
     query::with_context(&source.snapshot(), |c| c.cleanup(path, limit, min_bytes))
 }
+/// 各 AI 工具在这个目录下留下的内容，按工具和用途汇总；没有时 tools 为空数组。
+pub fn agents(source: &(impl Source + ?Sized), path: Option<&Path>) -> Result<Value> {
+    query::with_context(&source.snapshot(), |c| c.agents(path))
+}
 /// limit 限制到 1..=200，通常传 20；类别过滤使用静态类别，running 例外。
 pub fn largest_files(
     source: &(impl Source + ?Sized),
@@ -183,7 +188,7 @@ pub fn show(source: &(impl Source + ?Sized), path: &Path, note: Option<&str>) ->
     source.request_show(&target, &note, snapshot.now);
     Ok(result)
 }
-/// 字段为 status、summary、cleanup，通常 top=15。
+/// 字段为 status、summary、cleanup，有 AI 工具留下的文件时另有 agents；通常 top=15。
 pub fn report_json(
     source: &(impl Source + ?Sized),
     path: Option<&Path>,

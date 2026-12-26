@@ -4,12 +4,12 @@ import os
 import stat
 import time
 
-from support import CATEGORIES, OS_NAME, human
+from support import CATEGORIES, OS_NAME, file_type, human
 
 
 LABELS = {
-    "en": ("System core", "In use", "System files", "Settings", "Personal files", "Cache / temp", "App data / other"),
-    "zh": ("系统核心", "正在使用", "系统文件", "配置文件", "用户数据", "缓存/临时", "其他/应用数据"),
+    "en": ("System core", "In use", "System files", "Settings", "Personal files", "Cache / temp", "App data / other", "AI agents"),
+    "zh": ("系统核心", "正在使用", "系统文件", "配置文件", "用户数据", "缓存/临时", "其他/应用数据", "AI 助手"),
 }
 CACHE_REASON = {"en": "Cache folder", "zh": "缓存文件夹"}
 CACHE_ADVICE = {
@@ -228,6 +228,9 @@ class ContractAssertions:
             self.assertEqual(data["procs"], [])
             self.assertEqual(data["nprocs"], 0)
             self.assertEqual(data["apparent"], fixture.size(relative))
+            if kind := file_type(relative, language):
+                required.add("kind")
+                self.assertEqual(data["kind"], kind)
         else:
             required |= {"nfiles", "ndirs", "running", "denied"}
             self.assertEqual((data["nfiles"], data["ndirs"]), fixture.counts(relative))
@@ -273,6 +276,10 @@ class ContractAssertions:
         detail_keys = {"file_length_bytes", "modified", "mode"}
         if os.name != "nt":
             detail_keys |= {"owner", "group"}
+        kind = file_type(relative, language)
+        self.assertEqual(data.get("file_type"), kind)
+        if kind:
+            detail_keys.add("file_type")
         entry = {key: value for key, value in data.items() if key not in detail_keys}
         self.assert_entry(entry, fixture, relative, language=language)
         self.assertEqual(data["file_length_bytes"], fixture.size(relative))

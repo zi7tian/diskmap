@@ -1,4 +1,4 @@
-//! 三套平台规则，逐项对应 legacy/backend/classify.py。
+//! 三套平台规则，逐项对应 legacy/backend/classify.py；2.1 新增的规则在 `places`、`names` 和 `agents`。
 use super::ClassInfo;
 use crate::i18n::Text;
 use crate::model::Category;
@@ -602,6 +602,14 @@ pub(super) const WIN_DIRS: &[(&str, Category, Text)] = &[
         ),
     ),
     (
+        "{SD}\\Windows.old\\Users",
+        Category::User,
+        Text::new(
+            "旧版 Windows 里的个人文件（确认都已转移，再清理旧系统）",
+            "Personal files of the previous Windows (make sure they were moved before cleaning it up)",
+        ),
+    ),
+    (
         "{SD}\\$WINDOWS.~BT",
         Category::Cache,
         Text::new("系统升级临时文件", "Windows upgrade temporary files"),
@@ -791,7 +799,6 @@ pub const CACHE_DIR_NAMES: &[&str] = &[
     "GPUCache",
     "GrShaderCache",
     "INetCache",
-    "Service Worker",
     "ShaderCache",
     "Trash",
     "__pycache__",
@@ -801,20 +808,12 @@ pub const CACHE_DIR_NAMES: &[&str] = &[
     "npm-cache",
     "thumbnails",
 ];
-pub const CACHE_EXTS: &[&str] = &[
-    ".log",
-    ".tmp",
-    ".temp",
-    ".bak",
-    ".old",
-    ".swp",
-    ".part",
-    ".crdownload",
-    ".dmp",
-    "~",
-];
+/// 日志和临时文件。只在桌面应用和 AI 工具的数据里算作缓存：个人文件夹里的可能是实验记录或数据库导出，
+/// 服务器程序的 `.log` 可能就是数据本身（例如 Kafka）。
+/// 旧版还包括 `.bak`、`.old`、`.swp` 和 `~`，它们可能是覆盖前唯一的一份，2.1 起只说明是备份，不建议清理。
+pub const CACHE_EXTS: &[&str] = &[".log", ".tmp", ".temp", ".dmp"];
 
-pub const CLASSES: [ClassInfo; 7] = [
+pub const CLASSES: [ClassInfo; 8] = [
     ClassInfo {
         id: 0,
         key: "core",
@@ -876,6 +875,15 @@ pub const CLASSES: [ClassInfo; 7] = [
         desc: Text::new(
             "未归入以上类别的程序数据，例如数据库、容器镜像、AppData、~/Library 中的应用数据。",
             "Program data not in the categories above, e.g. databases, container images, AppData, application data in ~/Library.",
+        ),
+    },
+    ClassInfo {
+        id: 7,
+        key: "agent",
+        label: Text::new("AI 助手", "AI agents"),
+        desc: Text::new(
+            "Claude Code、Codex、Cursor 等 AI 工具留下的会话记录、记忆、工作副本和模型。不影响系统，但删除可能丢失对话历史。",
+            "Conversations, memory, working copies and models left by Claude Code, Codex, Cursor and other AI tools. The system does not need them, but deleting them can lose chat history.",
         ),
     },
 ];

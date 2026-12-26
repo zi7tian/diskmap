@@ -1,4 +1,4 @@
-//! 与 Python 版共用的设置文件；只有显式保存语言时才写入。
+//! 与 Python 版共用的设置文件；只有用户改了设置才写入。
 
 use std::fs;
 use std::io;
@@ -42,14 +42,24 @@ pub fn save_lang(lang: &str) -> Result<Lang, UnsupportedLanguage> {
 /// 将语言保存到指定文件；保留其他字段，先写 `.tmp` 再原子替换目标文件。
 pub fn save_lang_at(path: &Path, lang: &str) -> Result<Lang, UnsupportedLanguage> {
     let lang = lang.parse::<Lang>()?;
+    let _ = save_settings_at(path, [("lang", lang.code())]);
+    set_default(lang);
+    Ok(lang)
+}
+
+/// 更新几项文字设置，保留文件里的其他字段。
+pub fn save_settings_at<'a>(
+    path: &Path,
+    values: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> io::Result<()> {
     let _lock = SAVE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut settings = load_settings_at(path);
-    settings.insert("lang".to_owned(), Value::String(lang.code().to_owned()));
-    let _ = write_settings(path, &settings);
-    set_default(lang);
-    Ok(lang)
+    for (key, value) in values {
+        settings.insert(key.to_owned(), Value::String(value.to_owned()));
+    }
+    write_settings(path, &settings)
 }
 
 fn write_settings(path: &Path, settings: &Map<String, Value>) -> io::Result<()> {

@@ -4,8 +4,8 @@
 
 /// 重要程度类别。
 ///
-/// 编号与旧版完全一致：界面用数字表示类别（JSON 里的 `c` 字段），AI 接口用 [`Category::key`]
-/// 的英文名。不要改动顺序或编号。中英文名称和说明由 `classify` 模块提供（T02）。
+/// 前七个编号与旧版完全一致：界面用数字表示类别（JSON 里的 `c` 字段），AI 接口用 [`Category::key`]
+/// 的英文名。不要改动顺序或编号，新类别只能加在末尾。中英文名称和说明由 `classify` 模块提供（T02）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Category {
@@ -23,10 +23,13 @@ pub enum Category {
     Cache = 5,
     /// 其他/应用数据。
     Other = 6,
+    /// AI 助手（2.1 新增）：编程 agent 和本地模型工具留下的会话、记忆、工作副本和模型。
+    /// 它们的缓存和设置仍归 [`Category::Cache`]、[`Category::Config`]，由分类原因说明属于哪个工具。
+    Agent = 7,
 }
 
 /// 类别数量，用于"各类别大小"这类固定长度的数组。
-pub const NCLS: usize = 7;
+pub const NCLS: usize = 8;
 
 impl Category {
     /// 按编号排列的全部类别。
@@ -38,9 +41,10 @@ impl Category {
         Category::User,
         Category::Cache,
         Category::Other,
+        Category::Agent,
     ];
 
-    /// 编号（0–6），即界面 JSON 里的数字。
+    /// 编号（0–7），即界面 JSON 里的数字。
     pub const fn index(self) -> usize {
         self as usize
     }
@@ -60,6 +64,7 @@ impl Category {
             Category::User => "user",
             Category::Cache => "cache",
             Category::Other => "other",
+            Category::Agent => "agent",
         }
     }
 
@@ -74,13 +79,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbering_matches_legacy() {
+    fn numbering_matches_legacy_and_agent_comes_last() {
         // legacy/backend/classify.py：CORE, RUNNING, SYSTEM, CONFIG, USER, CACHE, OTHER = range(7)
         let keys: Vec<_> = Category::ALL.iter().map(|c| c.key()).collect();
         assert_eq!(
             keys,
             [
-                "core", "running", "system", "config", "user", "cache", "other"
+                "core", "running", "system", "config", "user", "cache", "other", "agent"
             ]
         );
         for (i, c) in Category::ALL.into_iter().enumerate() {

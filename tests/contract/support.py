@@ -26,7 +26,9 @@ from compare_support.process import ProcessOwner  # noqa: E402
 MISSING = object()
 TOKEN = "contract-token-ASCII_123"
 LANGUAGES = ("en", "zh")
-CATEGORIES = ("core", "running", "system", "config", "user", "cache", "other")
+# 2.1 起的 Rust 版比旧版多一个类别、一个工具和几个字段，旧版的期望保持不变。
+IS_RUST = os.environ.get("DISKMAP_CONTRACT_IMPL", "rust") != "legacy"
+CATEGORIES = ("core", "running", "system", "config", "user", "cache", "other") + (("agent",) if IS_RUST else ())
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 OS_NAME = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 LEGACY_PROC_BUDGET_SECONDS = 12.0
@@ -107,6 +109,19 @@ def command():
         + "\n".join(map(str, paths)))
 
 
+FILE_TYPES = {
+    ".pdf": ("Document", "文档"), ".txt": ("Document", "文档"), ".bin": ("Data file", "数据文件"),
+    ".pyc": ("Build intermediate", "编译中间文件"), ".part": ("Temporary or incomplete file", "临时或未完成的文件"),
+    ".py": ("Source code", "源代码"),
+}
+
+
+def file_type(relative, language):
+    """Rust 版在详情里按扩展名说明文件类型；旧版没有，不认识的扩展名也没有。"""
+    names = FILE_TYPES.get(Path(relative).suffix.lower()) if IS_RUST else None
+    return names and names[language == "zh"]
+
+
 def url(route, **params):
     return route + ("?" + urllib.parse.urlencode({k: str(v) for k, v in params.items()}) if params else "")
 
@@ -146,7 +161,7 @@ class Fixture:
             "docs/Report.pdf": 400_001,
             "proj/cache/blob.bin": 2_500_003,
             "proj/__pycache__/m.pyc": 1_200_005,
-            "proj/Build.log": 1_100_007,
+            "proj/Build.part": 1_100_007,
             "proj/main.py": 3_009,
             "中文 空格+&.txt": 41_011,
             "empty/zero": 0,

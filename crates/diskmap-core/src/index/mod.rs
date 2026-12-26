@@ -6,7 +6,7 @@
 //! - 目录节点放在 `dirs`，文件放在 `files`。一个目录的子目录、文件在各自的数组里是连续的一段，
 //!   在读完这个目录时用 [`Index::fill_dir`] 一次写入，并且按名字排好序，查找时二分。
 //! - 每个目录记录整棵子树的总大小、文件数、子目录数和各类别大小，写入时沿上级目录逐级累加。
-//!   文件条目 16 字节，目录节点 104 字节，另加名字本身。
+//!   文件条目 16 字节，目录节点 112 字节，另加名字本身。
 //!
 //! 与旧版相同：大小只统计文件，不含目录本身占用的空间；扫描起点自己不计入目录数；
 //! 一个文件有多个硬链接时只计入一个（见 [`NewFile::linked`]、[`Index::count_file`]），其余的不计入、不显示。
@@ -608,6 +608,15 @@ impl<'a> Dir<'a> {
         self.node.csz
     }
 
+    /// 缓存目录里不属于缓存的字节数，例如 `~/.cache` 里下载的模型；其他目录为 0。
+    /// 不为 0 时不能建议把整个目录删掉。
+    pub fn not_cache(&self) -> u64 {
+        match self.category() {
+            Category::Cache => self.size() - self.category_sizes()[Category::Cache.index()],
+            _ => 0,
+        }
+    }
+
     /// 直接子目录，按名字排序。
     pub fn subdirs(&self) -> impl ExactSizeIterator<Item = Dir<'a>> + 'a {
         let index = self.index;
@@ -982,6 +991,6 @@ mod tests {
     #[test]
     fn entries_stay_compact() {
         assert_eq!(std::mem::size_of::<FileEntry>(), 16);
-        assert_eq!(std::mem::size_of::<DirNode>(), 104);
+        assert_eq!(std::mem::size_of::<DirNode>(), 112);
     }
 }
