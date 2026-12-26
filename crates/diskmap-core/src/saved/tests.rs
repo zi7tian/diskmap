@@ -346,10 +346,10 @@ fn results_of_other_versions_are_classified_again() {
     let temp = Scratch::new();
     let store = Store::with_cache_dir(&temp.0);
     let os = Os::current();
-    let root = Path::new(if os == Os::Windows {
-        r"C:\Users"
-    } else {
-        "/home"
+    let root = Path::new(match os {
+        Os::Windows => r"C:\Users",
+        Os::Macos => "/Users",
+        Os::Linux => "/home",
     });
     let home = root.join("bob");
     let old = (Category::Other, ReasonId(0));
