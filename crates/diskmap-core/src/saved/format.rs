@@ -1,7 +1,9 @@
-//! 存盘格式 v1。固定头的小端布局为标识 (8)、格式版本 (4)、元数据长度 (4)、
+//! 存盘格式 v2。固定头的小端布局为标识 (8)、格式版本 (4)、元数据长度 (4)、
 //! 索引存储长度 (8)、索引解码长度 (8)、索引 CRC32 (4)、文件头 CRC32 (4)。
 //! 后面是 JSON 元数据及索引。文件头 CRC32 覆盖固定头的前 36 字节及元数据，
 //! 索引 CRC32 覆盖实际存盘字节。列出时只读文件头，并用文件大小检查是否截断。
+//!
+//! v1 由 2.0 写入，目录记录只有七个类别，其余相同；仍可打开，再次扫描后以 v2 保存。
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -19,7 +21,8 @@ use crate::platform::Os;
 use crate::scan::{DENIED_SAMPLES, MAX_THREADS, MountEntry, Progress, ScanMethod, ScanState};
 
 const MAGIC: &[u8; 8] = b"DMAPSAVE";
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
+const SEVEN_CLASSES_VERSION: u32 = 1;
 const PREFIX_LEN: usize = 40;
 const CRC_OFFSET: usize = 36;
 const MAX_METADATA: usize = 16 * 1024 * 1024;
@@ -37,6 +40,7 @@ pub(super) struct Header {
     pub os: Os,
     pub progress: Progress,
     pub reasons: Vec<Text>,
+    format: u32,
     codec: Codec,
     stored_len: u64,
     encoded_len: u64,
@@ -296,7 +300,8 @@ pub(super) fn read_header(file: &mut File) -> io::Result<Header> {
     let file_len = file.metadata()?.len();
     let mut prefix = [0; PREFIX_LEN];
     file.read_exact(&mut prefix)?;
-    if &prefix[..8] != MAGIC || u32_at(&prefix, 8) != FORMAT_VERSION {
+    let format = u32_at(&prefix, 8);
+    if &prefix[..8] != MAGIC || !matches!(format, FORMAT_VERSION | SEVEN_CLASSES_VERSION) {
         return Err(invalid_file());
     }
     let metadata_len = u32_at(&prefix, 12) as usize;
@@ -343,6 +348,7 @@ pub(super) fn read_header(file: &mut File) -> io::Result<Header> {
         os,
         progress: metadata.into_progress()?,
         reasons,
+        format,
         codec,
         stored_len,
         encoded_len,
@@ -380,6 +386,7 @@ fn decode_index(input: impl Read, header: &Header) -> io::Result<Index> {
         header.encoded_len,
         header.os,
         header.progress.root.clone(),
+        header.format == SEVEN_CLASSES_VERSION,
     )
 }
 

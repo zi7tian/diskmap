@@ -7,7 +7,7 @@ language. Selection uses command-line `--lang`, then `DISKMAP_LANG`, saved setti
 language. Translate the text when needed. Examples below use English.
 
 AI lists retain the 1.x projection of the largest 150 files per folder plus files in use at scan
-start. Other files can be grouped. The complete 2.0 index counts them, while AI explain/show
+start. Other files can be grouped. The complete index counts them, while AI explain/show
 queries for individual grouped files can return a path-not-found error.
 
 ## Item fields (lists, summaries, cleanup candidates)
@@ -17,7 +17,7 @@ queries for individual grouped files can return a path-not-found error.
 | `path` | Absolute path. For `group` items it is the folder that holds the grouped files. |
 | `type` | `dir`, `file`, or `group` (many small files counted as one item; see `count`, `note`) |
 | `bytes`, `size` | Space used (on disk by default, file length when the scan used `apparent`) |
-| `category` | `core`, `running`, `system`, `config`, `user`, `cache`, `other` |
+| `category` | `core`, `running`, `system`, `config`, `user`, `cache`, `other`, `agent` |
 | `category_label` | Display name of the category, e.g. `Cache / temp` |
 | `reason` | (ordinary files/folders) why it got this category, e.g. `System programs /usr` |
 | `percent_of_parent` | Share of the parent folder, in percent |
@@ -25,11 +25,14 @@ queries for individual grouped files can return a path-not-found error.
 | `in_use_files` | (folders) how many files inside are used by running programs |
 | `used_by` | (files) which programs use it, e.g. `chrome ×2, niri and others (7 programs)` |
 | `static_category` | (in-use files) the category the file would have if nothing used it |
+| `agent` | AI tool the item belongs to, e.g. `Claude Code`. Present for its caches and settings too, whatever the `category` |
+| `agent_content` | (with `agent`) what it is: `sessions`, `memory`, `workspace`, `output`, `models`, `program`, `data`, `config`, `credentials`, `temp`, `cache` |
 | `package` | Package or installed program that owns the file (pacman, dpkg, rpm, Homebrew, Windows uninstall registry) |
 | `denied` | Folder could not be read; its size is missing from the totals |
 | `mount_point` | Another filesystem is mounted here |
 | `safety` | (ordinary files/folders) `danger`, `in_use`, `uninstall_only`, `caution`, `ask_user`, `safe_to_clean` |
 | `advice` | (ordinary files/folders) one-sentence advice matching `safety` |
+| `not_cache_bytes`, `not_cache_size` | (cache folders) how much of the folder is not cache, such as models inside `~/.cache`. Its `safety` is then `caution`: clean only the caches inside, never the whole folder |
 | `count`, `note` | (groups) number of grouped files and a description of the group |
 
 Group items provide category and size information. Their `path` is the parent directory, and
@@ -43,7 +46,7 @@ that test run.
 
 ```json
 {
-  "version": "2.0.0", "os": "linux", "admin": false, "ready": true,
+  "version": "2.1.0", "os": "linux", "admin": false, "ready": true,
   "window_connected": false,
   "processes": {"total": 4, "in_use_files": 33, "visible_processes": 4},
   "scan": {
@@ -107,6 +110,8 @@ Explain results add the following fields when applicable.
   memory`, `open`, or `swap file`.
 - Files include `file_length_bytes` for the current file length, which can differ from allocated
   space for sparse or compressed files.
+- `file_type` describes a file by its extension, e.g. `Video` or `AI model weights`.
+- `app` names the program that application data belongs to, taken from its folder name.
 - `modified` (local time), `mode`, `owner`, `group`, `mount` (`fstype`, `source`) when available
 - `note`: the item was deleted or moved since the scan, or the folder could not be read (size not
   counted)
@@ -116,14 +121,32 @@ Explain results add the following fields when applicable.
 `{path, reclaimable_bytes, reclaimable_size, candidates_shown, candidates: [...], note}`.
 Candidates are the largest cache/temp subtrees, never counted twice: a cache folder is listed as
 one item, not together with its subfolders. When `path` itself is a cache folder, its direct
-children are listed instead. `reclaimable_bytes` counts all candidates, including those below
-`min_mb` that are not listed. Candidates can still contain files in use (`in_use_files`).
+children are listed instead. A cache folder that also holds other content, such as `~/.cache` with
+downloaded models, is never offered as a whole: only the caches inside it are listed.
+`reclaimable_bytes` is everything classified as cache under `path`, including items below `min_mb`
+that are not listed. Candidates can still contain files in use (`in_use_files`).
 
 ## `diskmap_largest_files`
 
 `{path, category, files: [...]}`. With `category: "running"` it lists the largest files currently
 in use. Other category filters use the static category, and returned files can have a `running`
 label with `static_category` identifying that underlying category.
+
+## `diskmap_agents` / report `agents`
+
+`{path, bytes, size, percent, tools: [...], note}`. `tools` is empty when nothing was found, and the
+report omits the whole section in that case. Each tool, largest first, has:
+
+| Field | Meaning |
+|---|---|
+| `agent`, `name` | Stable key such as `claude-code`, and the display name |
+| `retired` | The vendor has shut the tool down, so its files are probably leftovers |
+| `bytes`, `size`, `files` | Everything the tool left under the path |
+| `cleanable_bytes`, `cleanable_size` | Caches and temporary files only |
+| `parts` | The same total split by purpose: `part` (values as `agent_content` above), `label`, `bytes`, `size`, `files`, `category`, `safety`, `advice`, `path` of the largest place, `in_use_files` |
+
+The parts of a tool never overlap, so they add up to its total. A `path` can also contain other
+parts: `.claude/projects` holds conversations and, inside, the memory of each project.
 
 ## `diskmap_user_view`
 
@@ -133,10 +156,11 @@ label with `static_category` identifying that underlying category.
 
 ## Report mode
 
-`analyze --json` prints `{"status": ..., "summary": ..., "cleanup": ...}` with the structures
+`analyze --json` prints `{"status": ..., "summary": ..., "cleanup": ..., "agents": ...}` with the structures
 above (summary and cleanup for the analyzed path, `--top` controls the main lists). The Markdown report
-has the same content under the headings "By importance", "Largest items", "Largest files" and
-"Cleanup candidates" (in Chinese: 按重要程度, 最大的子项, 最大的文件, 可清理候选).
+has the same content under the headings "By importance", "Largest items", "Largest files", "Files left
+by AI agents" and "Cleanup candidates" (in Chinese: 按重要程度, 最大的子项, 最大的文件, AI 助手留下的文件,
+可清理候选).
 
 ## Errors
 

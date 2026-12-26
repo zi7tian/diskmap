@@ -1,18 +1,13 @@
-# 在 Windows / macOS / Linux 上分别打包 DiskMap（当前发布的 Python 1.x 版，源码在 legacy/），
-# 并用 --selftest 检验打包结果。Rust 2.0 版的 CI 和发布见 ci.yml。
-# - 手动运行（Actions 页面 → build → Run workflow）或推送到 main：产物在运行记录的 Artifacts 里下载
-# - 推送 v 开头的标签（如 git tag v1.1.0 && git push --tags）：额外自动发布到 Releases
-name: build
+# 打包已停止发布的 Python 1.x 版（源码在 legacy/），并用 --selftest 检验结果。
+# 只在需要时手动运行（Actions 页面 → legacy-build → Run workflow），产物在运行记录的 Artifacts 里下载，
+# 不会发布到 Releases。现行版本的检查、打包和发布见 ci.yml。
+name: legacy-build
 
 on:
-  push:
-    branches: [main]
-    tags: ["v1.*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -99,21 +94,3 @@ jobs:
           name: DiskMap-${{ matrix.target }}
           path: out/*
           if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: out
-          merge-multiple: true
-      - name: 发布到 Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" out/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "DiskMap $GITHUB_REF_NAME" \
-            --generate-notes

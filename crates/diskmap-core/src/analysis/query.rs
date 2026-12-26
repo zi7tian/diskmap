@@ -1,9 +1,9 @@
 //! 查询逻辑和旧版分析投影；完整索引不受 150 文件显示上限影响。
 
 use super::{AnalysisError, Result, ScanSnapshot, Snapshot, human, metadata};
-use crate::classify::{CLASSES, Classifier};
+use crate::classify::{CLASSES, Classifier, Origin, file_type, tool};
 use crate::i18n::Text;
-use crate::index::{DENIED, DirId, FileId, Found, Index, MOUNT};
+use crate::index::{DENIED, Dir, DirId, File, FileId, Found, Index, MOUNT};
 use crate::model::{Category, NCLS};
 use crate::platform;
 use crate::scan::{Progress, ScanState};
@@ -31,14 +31,14 @@ fn no_scan() -> AnalysisError {
 fn round1(value: f64) -> f64 {
     format!("{value:.1}").parse().unwrap_or(0.0)
 }
-fn pct(a: u64, b: u64) -> f64 {
+pub(super) fn pct(a: u64, b: u64) -> f64 {
     if b == 0 {
         0.0
     } else {
         round1(a as f64 / b as f64 * 100.0)
     }
 }
-fn display(path: &Path) -> String {
+pub(super) fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 fn connected(s: &Snapshot) -> bool {
@@ -48,7 +48,16 @@ fn category(out: &mut Value, cat: Category) {
     out["category"] = json!(cat.key());
     out["category_label"] = json!(CLASSES[cat.index()].label);
 }
-fn safety(out: &mut Value, cat: Category, in_use: usize) {
+/// 属于哪个 AI 工具、是什么内容；与 AI 工具无关的条目不加字段。
+fn agent(out: &mut Value, origin: Option<Origin>) {
+    if let Some(origin) = origin
+        && let Some(info) = tool(origin.tool)
+    {
+        out["agent"] = json!(info.name);
+        out["agent_content"] = json!(origin.part.key());
+    }
+}
+pub(super) fn safety(out: &mut Value, cat: Category, in_use: usize) {
     let (level, advice) = match cat {
         Category::Core => (
             "danger",
@@ -99,6 +108,13 @@ fn safety(out: &mut Value, cat: Category, in_use: usize) {
                 "Application data: make sure the program that owns it is no longer used before deleting.",
             ),
         ),
+        Category::Agent => (
+            "caution",
+            Text::new(
+                "AI 助手留下的数据：不影响系统，但可能包含对话历史、记忆或未提交的改动，确认不需要再删。",
+                "Left by an AI agent: the system does not need it, but it can hold chat history, memory or uncommitted work. Delete only what is no longer needed.",
+            ),
+        ),
     };
     let mut advice = advice.text().to_owned();
     if in_use != 0 && cat != Category::Running {
@@ -110,6 +126,37 @@ fn safety(out: &mut Value, cat: Category, in_use: usize) {
     out["safety"] = json!(level);
     out["advice"] = json!(advice);
 }
+/// 目录的清理建议。缓存目录里混有其他内容时不能说可以整个清理。
+fn dir_safety(out: &mut Value, dir: Dir<'_>, in_use: usize) {
+    safety(out, dir.category(), in_use);
+    if dir.category() != Category::Cache || dir.is_only_cache() {
+        return;
+    }
+    let kept = dir.not_cache();
+    let size = human(kept);
+    let (zh, en) = if kept > 0 {
+        (
+            format!("有 {size} 不是缓存（例如下载的模型、设置或个人文件）"),
+            format!(
+                "{size} inside this cache folder is not cache (downloaded models, settings or personal files, for example)."
+            ),
+        )
+    } else {
+        (
+            "有不属于缓存的小文件（例如登录凭据）或读不到的内容".to_owned(),
+            "This cache folder also holds small files that are not cache, such as credentials, or content that could not be read."
+                .to_owned(),
+        )
+    };
+    out["safety"] = json!("caution");
+    out["advice"] = json!(translated(
+        &format!("这个缓存文件夹里{zh}，不要整个删除，请只清理其中的缓存。"),
+        &format!("{en} Do not delete it as a whole; clean only the caches inside."),
+    ));
+    out["not_cache_bytes"] = json!(kept);
+    out["not_cache_size"] = json!(size);
+}
+
 fn note(progress: &Progress) -> Option<String> {
     match progress.state {
         ScanState::Scanning => Some(translated(
@@ -123,7 +170,7 @@ fn note(progress: &Progress) -> Option<String> {
         _ => None,
     }
 }
-fn add_note(out: &mut Value, progress: &Progress) {
+pub(super) fn add_note(out: &mut Value, progress: &Progress) {
     if let Some(n) = note(progress) {
         out["note"] = json!(n);
     }
@@ -223,10 +270,10 @@ struct Projection {
 }
 
 pub(super) struct Context<'a> {
-    source: &'a Snapshot,
-    index: &'a Index,
+    pub(super) source: &'a Snapshot,
+    pub(super) index: &'a Index,
     pub(super) progress: &'a Progress,
-    classifier: &'a Classifier,
+    pub(super) classifier: &'a Classifier,
     projection: RefCell<HashMap<DirId, Rc<Projection>>>,
     hits: RefCell<Option<Vec<Hit>>>,
 }
@@ -272,7 +319,7 @@ impl<'a> Context<'a> {
             &format!("This path is not in the scan results: {p} (the scan covers {root})"),
         )
     }
-    fn dir(&self, path: Option<&Path>) -> Result<DirId> {
+    pub(super) fn dir(&self, path: Option<&Path>) -> Result<DirId> {
         let path = path
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(self.index.root_path());
@@ -358,11 +405,32 @@ impl<'a> Context<'a> {
             Entry::Group { bytes, .. } => bytes,
         }
     }
-    fn entry_cat(&self, e: Entry) -> Category {
-        match e {
-            Entry::File(f) => self.index.file(f).category(),
-            Entry::Group { category, .. } => category,
-        }
+    /// 直接放在一个目录里的缓存文件。合并显示的小文件可能混有几种类别，只取其中是缓存的部分。
+    fn cached_files(&self, id: DirId) -> Vec<Entry> {
+        let projection = self.files(id);
+        let cached = |file: &File<'_>| file.category() == Category::Cache;
+        projection
+            .entries
+            .iter()
+            .filter_map(|&entry| match entry {
+                Entry::File(file) => cached(&self.index.file(file)).then_some(entry),
+                Entry::Group { .. } => {
+                    let shown = projection.retained.as_ref();
+                    let (mut bytes, mut count) = (0, 0);
+                    for file in self.index.dir(id).files().filter(cached) {
+                        if !shown.is_some_and(|shown| shown.contains(&file.id())) {
+                            bytes += file.size();
+                            count += 1;
+                        }
+                    }
+                    (count > 0).then_some(Entry::Group {
+                        bytes,
+                        count,
+                        category: Category::Cache,
+                    })
+                }
+            })
+            .collect()
     }
     fn item_size(&self, i: Item) -> u64 {
         match i {
@@ -379,7 +447,8 @@ impl<'a> Context<'a> {
                 let mut out = json!({"path":display(&path),"type":"dir","bytes":d.size(),"size":human(d.size()),
                     "reason":self.classifier.reason(d.class().1),"files":d.nfiles(),"dirs":d.ndirs()});
                 category(&mut out, d.category());
-                safety(&mut out, d.category(), in_use);
+                agent(&mut out, self.classifier.dir_origin(d.class()));
+                dir_safety(&mut out, d, in_use);
                 if in_use > 0 {
                     out["in_use_files"] = json!(in_use);
                 }
@@ -407,6 +476,7 @@ impl<'a> Context<'a> {
                         .explain_file(d.class(), &d.path(), f.name(), &path);
                 let mut out = json!({"path":display(&path),"type":"file","bytes":f.size(),"size":human(f.size()),"reason":reason});
                 category(&mut out, cat);
+                agent(&mut out, self.classifier.file_origin(d.class(), f.name()));
                 safety(&mut out, cat, 0);
                 if let Some(used) = used {
                     out["used_by"] = json!(used);
@@ -575,32 +645,19 @@ impl<'a> Context<'a> {
         let root = self.dir(path)?;
         let d = self.index.dir(root);
         let mut candidates = Vec::new();
-        if d.category() == Category::Cache {
-            candidates = self.children(root);
-        } else {
-            let mut stack = vec![root];
-            while let Some(id) = stack.pop() {
-                let x = self.index.dir(id);
-                for c in x.subdirs() {
-                    if c.category() == Category::Cache {
-                        candidates.push(Item::Dir(c.id()));
-                    } else {
-                        stack.push(c.id());
-                    }
-                }
-                if x.category() != Category::Cache {
-                    candidates.extend(
-                        self.files(id)
-                            .entries
-                            .iter()
-                            .copied()
-                            .filter(|&e| self.entry_cat(e) == Category::Cache)
-                            .map(|e| Item::File(id, e)),
-                    );
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            for child in self.index.dir(id).subdirs() {
+                // 混有其他内容的缓存目录不能整个推荐，进去挑出是缓存的部分
+                if child.is_only_cache() {
+                    candidates.push(Item::Dir(child.id()));
+                } else {
+                    stack.push(child.id());
                 }
             }
+            candidates.extend(self.cached_files(id).into_iter().map(|e| Item::File(id, e)));
         }
-        let total: u64 = candidates.iter().map(|&i| self.item_size(i)).sum();
+        let total = d.category_sizes()[Category::Cache.index()];
         candidates.retain(|&i| self.item_size(i) >= min_bytes);
         candidates.sort_by_key(|&i| Reverse(self.item_size(i)));
         let items: Vec<_> = candidates
@@ -668,7 +725,8 @@ impl<'a> Context<'a> {
                     "reason":self.classifier.reason(d.class().1),"files":d.nfiles(),"dirs":d.ndirs(),
                     "largest_children":self.list_dir(Some(&target),8)?["items"]});
                 category(&mut out, d.category());
-                safety(&mut out, d.category(), busy);
+                agent(&mut out, self.classifier.dir_origin(d.class()));
+                dir_safety(&mut out, d, busy);
                 if busy > 0 {
                     out["in_use_files"] = json!(busy);
                 }
@@ -704,6 +762,10 @@ impl<'a> Context<'a> {
                 };
                 let mut out = json!({"path":display(&target),"type":"file","bytes":f.size(),"size":human(f.size()),"reason":reason});
                 category(&mut out, cat);
+                agent(&mut out, self.classifier.file_origin(d.class(), f.name()));
+                if let Some(kind) = file_type(f.name().as_encoded_bytes()) {
+                    out["file_type"] = json!(kind);
+                }
                 safety(&mut out, cat, 0);
                 if cat != static_cat {
                     out["static_category"] = json!(static_cat.key());
@@ -718,6 +780,13 @@ impl<'a> Context<'a> {
                 (target, out, false)
             }
         };
+        if out.get("agent").is_none()
+            && let Some(app) = self
+                .classifier
+                .app_name(&target, matches!(found, Found::Dir(_)))
+        {
+            out["app"] = json!(app);
+        }
         metadata::enrich(&mut out, &target, matches!(found, Found::File { .. }));
         if denied {
             out["note"] = json!(Text::new(
@@ -755,9 +824,16 @@ impl<'a> Context<'a> {
         Ok((target, out))
     }
     pub(super) fn report_json(&self, path: Option<&Path>, top: i64) -> Result<Value> {
-        Ok(
-            json!({"status":status(self.source,Some(self.progress)),"summary":self.summary(path,top)?,"cleanup":self.cleanup(path,top,1<<20)?}),
-        )
+        let mut out = json!({"status":status(self.source,Some(self.progress)),"summary":self.summary(path,top)?,"cleanup":self.cleanup(path,top,1<<20)?});
+        // 没有 AI 工具留下的文件时不加这一节，与旧版的报告结构相同
+        let agents = self.agents(path)?;
+        if agents["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
+        {
+            out["agents"] = agents;
+        }
+        Ok(out)
     }
 }
 

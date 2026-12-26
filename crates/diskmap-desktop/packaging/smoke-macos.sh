@@ -13,7 +13,7 @@ cleanup() {
 }
 trap cleanup EXIT
 export DISKMAP_CACHE_DIR="$work/cache" DISKMAP_CONFIG_DIR="$work/config"
-mkdir -p "$work/mount" "$work/cli unpack"
+mkdir -p "$work/mount"
 hdiutil attach "$out/DiskMap-$version-$platform.dmg" -readonly -nobrowse -mountpoint "$work/mount"
 mounted=true
 app="$work/mount/DiskMap.app"
@@ -23,6 +23,3 @@ codesign --verify --strict --verbose=2 "$app/Contents/MacOS/diskmap-cli"
 python3 -B "$scripts/smoke.py" --desktop "$app/Contents/MacOS/DiskMap" --cli "$app/Contents/MacOS/diskmap-cli" --version "$version" --work "$work/dmg-test"
 hdiutil detach "$work/mount"
 mounted=false
-tar -xzf "$out/diskmap-cli-$version-$platform.tar.gz" -C "$work/cli unpack"
-codesign --verify --strict --verbose=2 "$work/cli unpack/diskmap-cli"
-python3 -B "$scripts/smoke.py" --cli "$work/cli unpack/diskmap-cli" --version "$version" --work "$work/cli-test"

@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-pub use settings::{load_settings, load_settings_at, save_lang, save_lang_at, settings_path};
+pub use settings::{
+    load_settings, load_settings_at, save_lang, save_lang_at, save_settings_at, settings_path,
+};
 pub use system::{system_lang, system_lang_with};
 
 /// 所支持的语言代码，顺序与旧版相同。

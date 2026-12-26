@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::classify::Classifier;
+use crate::index::DirId;
 use crate::platform::{self, Os, path::path_key};
 use crate::scan::{Progress, Scan, ScanState};
 
@@ -66,7 +67,8 @@ impl Store {
     }
 
     /// 打开已保存的扫描。编号不存在或文件损坏时返回 `None`，损坏文件会从缓存移除。
-    /// 保留保存时的目录分类原因，文件说明仍使用传入分类器的当前规则及软件包库。
+    /// 同一版本保存的结果保留当时的目录分类原因，文件说明使用传入分类器的当前规则及软件包库。
+    /// 其他版本保存的结果按当前规则重新分类，升级后不用重新扫描就能看到新的分类。
     pub fn load(&self, id: &str, classifier: Arc<Classifier>) -> io::Result<Option<Scan>> {
         let path = self.path(id)?;
         let Some(_lock) = self.lock()? else {
@@ -75,9 +77,16 @@ impl Store {
         read_entry(&path, |file| {
             let header = format::read_header(file)?;
             let mut index = format::read_index(file, &header)?;
-            let (classifier, mapping) = classifier.clone_with_reasons(&header.reasons);
-            index.remap_reasons(&mapping)?;
-            Scan::from_saved(index, header.progress, Arc::new(classifier))
+            let classifier = if header.version == crate::VERSION {
+                let (classifier, mapping) = classifier.clone_with_reasons(&header.reasons);
+                index.remap_reasons(&mapping)?;
+                Arc::new(classifier)
+            } else {
+                let class = classifier.root_class(&header.progress.root);
+                index.reclassify(DirId::ROOT, class, &classifier);
+                classifier.clone()
+            };
+            Scan::from_saved(index, header.progress, classifier)
         })
     }
 

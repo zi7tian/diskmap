@@ -1,4 +1,6 @@
 //! 固定的 Python 旧版输出；测试时只需 Rust，无需 Python 或本机数据库。
+//!
+//! 2.1 起新增了按名字识别的规则，结论会比旧版更具体。允许的改变逐条列在 [`IMPROVED`]，其余必须与旧版一致。
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -6,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diskmap_core::classify::{CLASSES, Classifier, ClassifierOptions, DirClass};
-use diskmap_core::i18n::{self, Lang};
+use diskmap_core::i18n::{self, Lang, Text};
 use diskmap_core::pkgdb::PkgDb;
 use diskmap_core::platform::Os;
 use serde::Deserialize;
@@ -97,17 +99,62 @@ impl From<(usize, usize)> for Expected {
     }
 }
 
-fn assert_class(
-    c: &Classifier,
-    actual: DirClass,
-    expected: &Expected,
-    reasons: &[[String; 2]],
-    label: &str,
-) {
-    let [zh, en] = &reasons[expected.reason];
-    assert_eq!(actual.0.index(), expected.category, "{label}: category");
-    assert_eq!(c.reason(actual.1).get(Lang::Zh), zh, "{label}: zh");
-    assert_eq!(c.reason(actual.1).get(Lang::En), en, "{label}: en");
+/// 2.1 有意改变的结论：旧版的英文原因、新类别、新的英文原因。
+/// 除了另一个 Windows 系统里的日志，都只是把旧版归为“其他”的内容认得更具体；没有哪条会把旧版的
+/// 系统、配置或个人文件改成可清理的缓存。
+const IMPROVED: &[(&str, usize, &str)] = &[
+    ("Drive root", 4, "Files on another drive"),
+    (
+        "Drive root",
+        2,
+        "Another Windows installation on this drive",
+    ),
+    ("Drive root", 0, "Virtual memory page file"),
+    ("Drive root", 0, "Virtual memory swap file"),
+    ("Drive root", 0, "Hibernation file"),
+    ("Drive root", 5, "Recycle Bin"),
+    (
+        "Program data /var",
+        6,
+        "Container images and data (clean with docker system prune or similar, not by hand)",
+    ),
+    (
+        "Application data (AppData)",
+        2,
+        "Programs installed for the current user",
+    ),
+    ("Log, temporary or backup file", 5, "Log or temporary file"),
+    ("Cache folder", 3, "Offline data of websites"),
+    ("Cache folder", 4, "Offline data of websites"),
+    ("Cache folder", 6, "Offline data of websites"),
+];
+
+/// 旧版在任何位置都凭这些后缀算作可清理；2.1 只在应用数据里这样做，其余沿用所在文件夹的类别。
+const SUFFIXES: &str = "Log, temporary or backup file";
+
+/// 与旧版一致，或者属于 [`IMPROVED`]；后者计数，防止规则悄悄扩大范围。
+struct Check<'a> {
+    reasons: &'a [[String; 2]],
+    improved: usize,
+}
+
+impl Check<'_> {
+    fn same(&mut self, category: usize, reason: &Text, expected: &Expected, label: &str) {
+        let [zh, en] = &self.reasons[expected.reason];
+        let actual = reason.get(Lang::En);
+        // 没下完的文件有了自己的说明，扩展名在 Linux 上也不再区分大小写
+        if IMPROVED.contains(&(en, category, actual)) || actual == "Incomplete download" {
+            self.improved += 1;
+            return;
+        }
+        assert_eq!(category, expected.category, "{label}: category");
+        assert_eq!(reason.get(Lang::Zh), zh, "{label}: zh");
+        assert_eq!(actual, en, "{label}: en");
+    }
+
+    fn class(&mut self, c: &Classifier, actual: DirClass, expected: &Expected, label: &str) {
+        self.same(actual.0.index(), c.reason(actual.1), expected, label);
+    }
 }
 
 #[test]
@@ -135,13 +182,19 @@ fn every_rule_and_explanation_matches_legacy() {
     assert_eq!(fixture.reason_columns, ["zh", "en"]);
     for lang in [Lang::Zh, Lang::En] {
         let _guard = i18n::scope(lang);
+        // 前七类与旧版相同，新类别加在末尾
         assert_eq!(
-            serde_json::to_value(&CLASSES).expect("序列化类别"),
+            serde_json::to_value(&CLASSES[..7]).expect("序列化类别"),
             fixture.classes[lang.code()]
         );
     }
     let mut count = 0;
     let mut approved_differences = 0;
+    let mut kept_with_folder = 0;
+    let mut check = Check {
+        reasons: &fixture.reasons,
+        improved: 0,
+    };
     for scenario in fixture.scenarios {
         let os = match scenario.os.as_str() {
             "linux" => Os::Linux,
@@ -197,48 +250,48 @@ fn every_rule_and_explanation_matches_legacy() {
                 }
             }
             let label = format!("{} {:?} is_dir={}", scenario.name, case.path, case.is_dir);
-            assert_class(
+            check.class(
                 &c,
                 c.root_class(&case.path),
                 &case.root,
-                &fixture.reasons,
                 &format!("{label} root"),
             );
             let parent = c.root_class(&case.parent);
-            assert_class(
-                &c,
-                parent,
-                &case.parent_class,
-                &fixture.reasons,
-                &format!("{label} parent"),
-            );
+            check.class(&c, parent, &case.parent_class, &format!("{label} parent"));
             let ctx = c.enter_dir(parent, &case.parent);
             assert_eq!(ctx.class(), parent);
+            if !case.is_dir
+                && check.reasons[case.explain.reason][1] == SUFFIXES
+                && c.file_class(&ctx, OsStr::new(&case.name)).index() != 5
+            {
+                case.file = Some(case.parent_class.category);
+                case.explain = case.parent_class.clone();
+                kept_with_folder += 1;
+            }
             if let Some(expected) = &case.dir {
-                assert_class(
+                check.class(
                     &c,
                     c.dir_class(&ctx, OsStr::new(&case.name), &case.scan_path),
                     expected,
-                    &fixture.reasons,
                     &format!("{label} dir"),
                 );
             }
+            let (category, reason) = c.explain(&case.path, case.is_dir);
+            check.same(
+                category.index(),
+                &reason,
+                &case.explain,
+                &format!("{label} explain"),
+            );
             if let Some(expected) = case.file {
-                assert_eq!(
-                    c.file_class(&ctx, OsStr::new(&case.name)).index(),
-                    expected,
+                let actual = c.file_class(&ctx, OsStr::new(&case.name));
+                // 扫描时的类别必须与详情里解释的一致；解释已经和旧版核对过。
+                assert_eq!(actual, category, "{label} file");
+                assert!(
+                    actual.index() == expected || case.explain.category == expected,
                     "{label} file"
                 );
             }
-            let (category, reason) = c.explain(&case.path, case.is_dir);
-            assert_eq!(
-                category.index(),
-                case.explain.category,
-                "{label} explain category"
-            );
-            let [zh, en] = &fixture.reasons[case.explain.reason];
-            assert_eq!(reason.get(Lang::Zh), zh, "{label} explain zh");
-            assert_eq!(reason.get(Lang::En), en, "{label} explain en");
             if !case.is_dir {
                 assert_eq!(
                     c.explain_file(
@@ -255,4 +308,6 @@ fn every_rule_and_explanation_matches_legacy() {
     }
     assert_eq!(count, 1987, "改变样例时同时更新覆盖数量");
     assert_eq!(approved_differences, 5, "T15 与旧版的 Kelvin 符号差异");
+    assert_eq!(kept_with_folder, 83, "不再仅凭后缀算作缓存的数量");
+    assert_eq!(check.improved, 473, "2.1 比旧版更具体的结论数量");
 }

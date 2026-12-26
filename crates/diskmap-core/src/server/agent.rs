@@ -103,6 +103,11 @@ pub(super) fn get(app: &App, route: &str, query: &HashMap<String, String>) -> Ht
     }
 }
 
+/// 界面用的 AI 工具占用汇总，与 `/api/agent/agents` 相同，但不算作 AI 助手的访问。
+pub(super) fn usage(app: &App, query: &HashMap<String, String>) -> HttpResponse {
+    get(app, "/api/agent/agents", query)
+}
+
 fn get_value(
     source: &RequestSource<'_>,
     route: &str,
@@ -163,6 +168,7 @@ fn get_value(
                 .map(String::as_str);
             Ok(analysis::largest_files(source, path, limit, category)?)
         }
+        "/api/agent/agents" => Ok(analysis::agents(source, path)?),
         "/api/agent/view" => {
             let mut value = analysis::user_view(source)?;
             source.restore_ui_values(&mut value);

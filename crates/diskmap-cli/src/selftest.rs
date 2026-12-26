@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use diskmap_core::app::App;
 use diskmap_core::i18n::{self, Text};
+use diskmap_core::model::Category;
 use diskmap_core::server::{ServeOptions, ServerHandle, serve_with_app};
 use serde_json::{Value, json};
 
@@ -252,18 +253,32 @@ fn exercise(state: &Shared, temporary: &Path) -> Result<(), String> {
         body.windows(14).any(|s| s == b"selftest-token"),
         "",
     );
-    let body = request(state, &ep, "GET", "/static/app.js", &[], None)?;
+    // 界面文件编译在程序里，漏掉任何一个都只会得到空白页。
+    let mut scripts = Vec::new();
+    for (path, marker) in [
+        ("/static/themes.js", "THEMES"),
+        ("/static/motion.js", "Motion"),
+        ("/static/app.js", "squarify"),
+        ("/static/style.css", "--sheet"),
+    ] {
+        let body = request(state, &ep, "GET", path, &[], None)?;
+        if !String::from_utf8_lossy(&body).contains(marker) {
+            scripts.push(path);
+        }
+    }
     check(
         state,
         Text::new("界面脚本", "Interface script"),
-        body.windows(8).any(|s| s == b"squarify"),
-        "",
+        scripts.is_empty(),
+        scripts.join(", "),
     );
     let meta = request_json(state, &ep, "GET", "/api/meta", &[], None)?;
     check(
         state,
         Text::new("元数据", "Metadata"),
-        meta["classes"].as_array().is_some_and(|a| a.len() == 7)
+        meta["classes"]
+            .as_array()
+            .is_some_and(|a| a.len() == Category::ALL.len())
             && meta["sep"] == std::path::MAIN_SEPARATOR.to_string(),
         &meta["os"],
     );
@@ -638,7 +653,7 @@ fn mcp_roundtrip(state: &Shared, root: &Path, expected: u64) -> Result<(), Strin
     check(
         state,
         Text::new("MCP 工具列表", "MCP tool list"),
-        tools.as_array().is_some_and(|a| a.len() >= 9),
+        tools.as_array().is_some_and(|a| a.len() == 10),
         tools,
     );
     let scan = result(3);

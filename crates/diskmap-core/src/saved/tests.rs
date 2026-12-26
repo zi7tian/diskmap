@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
@@ -5,7 +6,7 @@ use crate::VERSION;
 use crate::analysis;
 use crate::classify::{ClassifierOptions, ReasonId};
 use crate::i18n::{self, Lang, Text};
-use crate::index::{DirId, Index, NewFile};
+use crate::index::{DENIED, DirId, Found, Index, NewDir, NewFile};
 use crate::model::Category;
 use crate::pkgdb::PkgDb;
 use crate::procinfo::ProcInfo;
@@ -314,7 +315,7 @@ fn list_rejects_bad_header_wrong_format_version_and_truncation() {
     let mut magic = original.clone();
     magic[0] ^= 1;
     let mut version = original.clone();
-    version[8..12].copy_from_slice(&2u32.to_le_bytes());
+    version[8..12].copy_from_slice(&3u32.to_le_bytes());
     recheck(&mut version);
     let mut metadata = original.clone();
     metadata[44] ^= 1;
@@ -337,6 +338,124 @@ fn list_rejects_bad_header_wrong_format_version_and_truncation() {
         assert!(store.list().unwrap().is_empty());
         assert!(!path.exists());
     }
+}
+
+/// 升级后打开旧结果，看到的是新的分类；名字、大小、数量和无权限标志不变。
+#[test]
+fn results_of_other_versions_are_classified_again() {
+    let temp = Scratch::new();
+    let store = Store::with_cache_dir(&temp.0);
+    let os = Os::current();
+    let root = Path::new(match os {
+        Os::Windows => r"C:\Users",
+        Os::Macos => "/Users",
+        Os::Linux => "/home",
+    });
+    let home = root.join("bob");
+    let old = (Category::Other, ReasonId(0));
+    let dir = |name| NewDir {
+        name: OsStr::new(name),
+        class: old,
+        flags: 0,
+    };
+    let file = |name, size| NewFile {
+        name: OsStr::new(name),
+        size,
+        category: Category::Other,
+        linked: false,
+    };
+    let mut index = Index::new(os, root, old);
+    let mut fill = |id, dirs: &[NewDir<'_>], files: &[NewFile<'_>]| {
+        DirId(index.fill_dir(id, dirs, files).unwrap().dirs.start)
+    };
+    let bob = fill(DirId::ROOT, &[dir("bob")], &[]);
+    // 扫描 NTFS 时按记录编号认出的元文件，名字规则认不出来，也要保持系统核心
+    let meta = NewFile {
+        category: Category::Core,
+        ..file("meta", 9)
+    };
+    let claude = fill(
+        bob,
+        &[dir(".claude"), dir("locked")],
+        &[file("a.txt", 5), meta],
+    );
+    let projects = fill(claude, &[dir("projects")], &[]);
+    fill(projects, &[], &[file("s.jsonl", 70)]);
+    index.add_flags(DirId(claude.0 + 1), DENIED);
+
+    let mut options = ClassifierOptions::for_os(os);
+    options.homes = Some(vec![home.clone()]);
+    let current = Arc::new(Classifier::with_options(None, &[], options));
+    let progress = progress(&index, UNIX_EPOCH);
+    let scan = Scan::from_saved(index, progress, current.clone()).unwrap();
+    store.save_with_codec(&scan, Codec::Raw).unwrap();
+    let id = store.list().unwrap().remove(0).id;
+    let sizes = |scan: &Scan| scan.index().root().category_sizes();
+    // 同一版本保存的结果原样打开
+    let same = store.load(&id, current.clone()).unwrap().unwrap();
+    assert_eq!(sizes(&same), [9, 0, 0, 0, 0, 0, 75, 0]);
+
+    let path = store.path(&id).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    let version = format!("\"version\":\"{}\"", crate::VERSION);
+    let at = bytes
+        .windows(version.len())
+        .position(|part| part == version.as_bytes())
+        .unwrap();
+    bytes[at + version.len() - 2] ^= 1;
+    recheck(&mut bytes);
+    fs::write(&path, &bytes).unwrap();
+    let upgraded = store.load(&id, current.clone()).unwrap().unwrap();
+    assert_eq!(sizes(&upgraded), [9, 0, 0, 0, 5, 0, 0, 70]);
+    assert_eq!(upgraded.progress(), scan.progress());
+    let index = upgraded.index();
+    let Some(Found::Dir(sessions)) = index.find(&home.join(".claude").join("projects")) else {
+        panic!("找不到会话目录");
+    };
+    let reason = upgraded.classifier().reason(index.dir(sessions).class().1);
+    assert!(reason.en.contains("Claude Code"), "{}", reason.en);
+    let Some(Found::Dir(locked)) = index.find(&home.join("locked")) else {
+        panic!("找不到无权限的目录");
+    };
+    assert_eq!(index.dir(locked).flags(), DENIED);
+}
+
+#[test]
+fn opens_results_saved_by_2_0() {
+    let temp = Scratch::new();
+    let store = Store::with_cache_dir(&temp.0);
+    let scan = result(Os::Linux, "/data", 10, 77);
+    store.save_with_codec(&scan, Codec::Raw).unwrap();
+    let id = store.list().unwrap().remove(0).id;
+    let path = store.path(&id).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    // 2.0 的格式版本是 1，每条目录记录没有最后一个类别的 8 字节；这里只有根目录一条，在 12 字节的计数之后。
+    let body = body_start(&bytes);
+    let record_end = body + 12 + 112;
+    bytes.drain(record_end - 8..record_end);
+    bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+    let encoded_len = (bytes.len() - body) as u64;
+    bytes[24..32].copy_from_slice(&encoded_len.to_le_bytes());
+    recheck(&mut bytes);
+    fs::write(&path, &bytes).unwrap();
+
+    assert_eq!(store.list().unwrap().len(), 1);
+    let restored = store.load(&id, classifier(Os::Linux)).unwrap().unwrap();
+    assert_eq!(restored.progress(), scan.progress());
+    assert_eq!(
+        restored.index().root().category_sizes(),
+        [0, 0, 0, 0, 77, 0, 0, 0]
+    );
+    // 打开不会改写原文件；重新保存后才换成新格式。
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    store.save(&restored).unwrap();
+    assert_eq!(fs::read(&path).unwrap()[8..12], 2u32.to_le_bytes());
+    assert!(
+        store
+            .load(&id, classifier(Os::Linux))
+            .unwrap()
+            .is_some_and(|scan| scan.index().root().size() == 77)
+    );
 }
 
 #[test]

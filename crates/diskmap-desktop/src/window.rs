@@ -1,6 +1,7 @@
 //! WebView 创建与事件循环；初始化失败交回入口使用浏览器。
 
-use diskmap_core::i18n::Text;
+use diskmap_core::i18n::{Text, load_settings};
+use diskmap_core::server::window_background;
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -21,11 +22,12 @@ fn run_inner(url: &str, stopped: Arc<AtomicBool>) -> Result<i32, String> {
     let app = tauri::Builder::default()
         .build(tauri::generate_context!())
         .map_err(|error| error.to_string())?;
+    let (red, green, blue) = window_background(&load_settings()).unwrap_or((0x0e, 0x10, 0x14));
     let mut builder = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url))
         .title(Text::new("DiskMap 磁盘地图", "DiskMap").text())
         .inner_size(1440.0, 900.0)
         .min_inner_size(820.0, 560.0)
-        .background_color(tauri::window::Color(0x0e, 0x10, 0x14, 255))
+        .background_color(tauri::window::Color(red, green, blue, 255))
         .on_navigation(move |destination| local_navigation(&allowed, destination))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     if let Some(icon) = app.default_window_icon() {

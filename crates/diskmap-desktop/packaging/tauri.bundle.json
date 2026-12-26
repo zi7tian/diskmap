@@ -20,6 +20,9 @@
       "deb": {
         "section": "utils",
         "desktopTemplate": "packaging/diskmap.desktop.hbs"
+      },
+      "rpm": {
+        "desktopTemplate": "packaging/diskmap.desktop.hbs"
       }
     }
   }

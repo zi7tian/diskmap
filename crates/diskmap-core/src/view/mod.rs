@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::classify::Classifier;
+use crate::classify::{Classifier, Origin, file_type, tool};
 use crate::index::{DENIED, Dir, DirId, Found, Index};
 use crate::model::{Category, NCLS};
 use crate::pkgdb::PkgDb;
@@ -50,6 +50,8 @@ impl Default for TreeOptions {
 /// 应用应使用 [`Self::with_snapshot`]；`new` / `default` 在首次请求时固定额外保留名单。
 #[derive(Default)]
 pub struct ViewCache {
+    /// 用来标出 AI 工具留下的内容；没有时不标。
+    classifier: Option<Arc<Classifier>>,
     running: RunningCache,
     retained_snapshot: Option<Arc<Snapshot>>,
     retained_files: Option<RetainedFiles>,
@@ -69,6 +71,12 @@ impl ViewCache {
             retained_snapshot: Some(snapshot),
             ..Self::default()
         }
+    }
+
+    /// 使用建立索引时的分类器，在树里标出属于哪个 AI 工具。
+    pub fn with_classifier(mut self, classifier: Arc<Classifier>) -> Self {
+        self.classifier = Some(classifier);
+        self
     }
 
     /// 返回 `path`、`totals` 和 `tree`；应用层补上扫描的 `root` 和 `state`。
@@ -177,6 +185,7 @@ impl ViewCache {
             totals,
             tree: Render {
                 index,
+                classifier: self.classifier.as_deref(),
                 snapshot: &snapshot,
                 retained: retained_files,
                 projections: &mut self.projections,
@@ -199,11 +208,26 @@ pub fn info(
     pkgdb: Option<&PkgDb>,
     path: &Path,
 ) -> Option<Value> {
+    let agent = |out: &mut Value, origin: Option<Origin>, path: &Path, is_dir: bool| {
+        if let Some(origin) = origin
+            && let Some(info) = tool(origin.tool)
+        {
+            out["agent"] = json!({
+                "index": origin.tool,
+                "name": info.name,
+                "retired": info.retired,
+                "part": origin.part.key(),
+                "label": origin.part.label(),
+            });
+        } else if let Some(app) = classifier.app_name(path, is_dir) {
+            out["app"] = json!(app);
+        }
+    };
     match index.find(path)? {
         Found::Dir(id) => {
             let dir = index.dir(id);
             let path = dir.path();
-            Some(json!({
+            let mut out = json!({
                 "path": path.to_string_lossy(),
                 "name": dir.name().to_string_lossy(),
                 "type": "dir",
@@ -214,7 +238,13 @@ pub fn info(
                 "reason": classifier.reason(dir.class().1),
                 "running": snapshot.dir_count(&path),
                 "denied": dir.flags() & DENIED != 0,
-            }))
+            });
+            agent(&mut out, classifier.dir_origin(dir.class()), &path, true);
+            // 缓存目录里混有其他内容时给出它们的字节数（很小的文件占用可能是 0），界面据此提醒不要整个删除
+            if dir.category() == Category::Cache && !dir.is_only_cache() {
+                out["kept"] = json!(dir.not_cache());
+            }
+            Some(out)
         }
         Found::File { parent, file } => {
             let dir = index.dir(parent);
@@ -223,7 +253,7 @@ pub fn info(
             let (class, reason) =
                 classifier.explain_file(dir.class(), &dir.path(), file.name(), &path);
             let (procs, nprocs) = snapshot.details(&path);
-            Some(json!({
+            let mut out = json!({
                 "path": path.to_string_lossy(),
                 "name": file.name().to_string_lossy(),
                 "type": "file",
@@ -234,7 +264,17 @@ pub fn info(
                 "pkg": pkgdb.and_then(|db| db.owner(&path)),
                 "procs": procs,
                 "nprocs": nprocs,
-            }))
+            });
+            agent(
+                &mut out,
+                classifier.file_origin(dir.class(), file.name()),
+                &path,
+                false,
+            );
+            if let Some(kind) = file_type(file.name().as_encoded_bytes()) {
+                out["kind"] = json!(kind);
+            }
+            Some(out)
         }
     }
 }
@@ -246,6 +286,7 @@ struct Node<'a> {
 
 struct Render<'a, 'work> {
     index: &'a Index,
+    classifier: Option<&'work Classifier>,
     snapshot: &'work Snapshot,
     retained: &'work RetainedFiles,
     projections: &'work mut ProjectionCache,
@@ -259,10 +300,11 @@ impl<'a> Render<'a, '_> {
     fn tree(&mut self, id: DirId, path: PathBuf, options: TreeOptions) -> TreeNode<'a> {
         let index = self.index;
         let snapshot = self.snapshot;
+        let classifier = self.classifier;
         let min_size = area_threshold(index.dir(id).size() as f64, options.frac);
         let mut budget = options.max_nodes;
         let mut nodes = vec![Node {
-            value: directory(index.dir(id), &path, snapshot),
+            value: self.directory(index.dir(id), &path),
             children: None,
         }];
         let mut queue = VecDeque::from([(id, 0, 0, path)]);
@@ -279,7 +321,7 @@ impl<'a> Render<'a, '_> {
             for child in dir.subdirs() {
                 if child.size() >= min_size {
                     let path = join(index, &parent_path, child.name());
-                    let child_output = push_node(&mut nodes, directory(child, &path, snapshot));
+                    let child_output = push_node(&mut nodes, self.directory(child, &path));
                     children.push(child_output);
                     queue.push_back((child.id(), child_output, depth + 1, path));
                 } else {
@@ -302,6 +344,7 @@ impl<'a> Render<'a, '_> {
                 }
                 let path = join(index, &parent_path, file.name());
                 let mut value = TreeNode {
+                    agent: file_agent(classifier, dir, file.name()),
                     name: file.name().to_string_lossy(),
                     size: file.size(),
                     category: file.category() as u8,
@@ -341,6 +384,24 @@ impl<'a> Render<'a, '_> {
         }
         std::mem::take(&mut nodes[0].value)
     }
+
+    fn directory(&self, dir: Dir<'a>, path: &Path) -> TreeNode<'a> {
+        TreeNode {
+            agent: self
+                .classifier
+                .and_then(|classifier| classifier.dir_origin(dir.class()))
+                .map(|origin| origin.tool),
+            ..directory(dir, path, self.snapshot)
+        }
+    }
+}
+
+/// 与所在目录属于同一个工具时省略，界面沿用上级的标记。
+fn file_agent(classifier: Option<&Classifier>, dir: Dir<'_>, name: &std::ffi::OsStr) -> Option<u8> {
+    let classifier = classifier?;
+    let own = classifier.file_origin(dir.class(), name)?.tool;
+    let parent = classifier.dir_origin(dir.class()).map(|origin| origin.tool);
+    (parent != Some(own)).then_some(own)
 }
 
 fn area_threshold(size: f64, frac: f64) -> u64 {

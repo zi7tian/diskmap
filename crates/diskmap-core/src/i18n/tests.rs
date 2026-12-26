@@ -366,7 +366,14 @@ fn settings_round_trip_preserves_fields_and_replaces_existing_file() -> TestResu
     let written = fs::read_to_string(&path)?;
     assert!(written.contains("目录"));
     assert!(written.contains("\n  \""));
-    assert!(!path.with_file_name("settings.json.tmp").exists());
+    let leftovers = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".tmp")
+        })
+        .count();
+    assert_eq!(leftovers, 0);
     let before = written;
     assert!(save_lang_at(&path, "fr").is_err());
     assert_eq!(fs::read_to_string(&path)?, before);

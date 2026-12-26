@@ -57,7 +57,7 @@ impl Fixture {
             ("docs/report.pdf", 400_000),
             ("proj/cache/blob.bin", 2_500_000),
             ("proj/__pycache__/m.pyc", 1_200_000),
-            ("proj/build.log", 1_100_000),
+            ("proj/build.part", 1_100_000),
             ("proj/main.py", 3_000),
         ] {
             let path = root.join(path);
@@ -190,7 +190,7 @@ fn protocol_versions_errors_notifications_and_batches() {
     }
     let result = mcp.rpc("tools/list", json!({}));
     let tools = result["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
@@ -247,6 +247,8 @@ fn background_scan_and_all_tools() {
     assert!(cleanup["reclaimable_bytes"].as_u64().unwrap() <= total);
     let list = mcp.success("diskmap_list", json!({"path":root,"limit":1}));
     assert_eq!(list["shown"], 1);
+    let agents = mcp.success("diskmap_agents", json!({}));
+    assert!(agents["tools"].is_array(), "{agents}");
     let largest = mcp.success("diskmap_largest_files", json!({"limit":1}));
     assert!(
         largest["files"][0]["path"]
@@ -309,7 +311,7 @@ fn attach_window_view_show_reuse_and_no_attach() {
     assert_eq!(status["scan"]["root"], root.to_str().unwrap());
     app.touch_ui();
     app.set_ui_state(
-        json!({"view":root.join("proj"),"selected":root.join("proj/build.log"),"pinned":null}),
+        json!({"view":root.join("proj"),"selected":root.join("proj/build.part"),"pinned":null}),
     );
     let view = mcp.success("diskmap_user_view", json!({}));
     assert_eq!(view["selected_detail"]["bytes"], 1_100_000);

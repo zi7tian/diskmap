@@ -1,9 +1,9 @@
 ---
 name: diskmap
-description: Find out what is filling up a disk on Windows, macOS or Linux and give safe cleanup advice, using DiskMap, a free open-source analyzer that classifies every file and folder by importance (system core, in use by a running program, installed software, settings, personal data, cache). Use when the user asks why their disk is full, what is taking up space, whether something is safe to delete, or how to free up space.
+description: Find out what is filling up a disk on Windows, macOS or Linux and give safe cleanup advice, using DiskMap, a free open-source analyzer that classifies every file and folder by importance (system core, in use by a running program, installed software, settings, personal data, cache, files left by AI agents). Use when the user asks why their disk is full, what is taking up space, what AI coding tools such as Claude Code, Codex or Cursor left behind, whether something is safe to delete, or how to free up space.
 license: MIT
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   homepage: https://github.com/zi7tian/diskmap
 ---
 
@@ -29,18 +29,19 @@ Check these in order and use the first one that works:
 2. **You can run shell commands.** Use report mode (section 3). Locate the program using the
    installation paths below or the setup reference.
    - macOS app programs are in `/Applications/DiskMap.app/Contents/MacOS/`.
-   - Windows NSIS installs in `%LOCALAPPDATA%\Programs\DiskMap`, MSI in `C:\Program Files\DiskMap`,
-     and the portable zip contains both programs in its extraction directory.
-   - Linux deb installs `/usr/bin/DiskMap` and `/usr/bin/diskmap-cli`. The tar.gz contains both
-     programs in its extraction directory. An executable AppImage also accepts subcommands.
+   - The Windows installer uses `%LOCALAPPDATA%\Programs\DiskMap`, and the portable zip contains
+     both programs in its extraction directory. DiskMap 2.0 installed from the MSI is in
+     `C:\Program Files\DiskMap`.
+   - Linux deb and rpm install `/usr/bin/DiskMap` and `/usr/bin/diskmap-cli`. The tar.gz contains
+     both programs in its extraction directory. An executable AppImage also accepts subcommands.
    - Rust source builds produce `target/release/DiskMap` and `target/release/diskmap-cli`, with
      `.exe` on Windows.
 
    Every desktop package includes `diskmap-cli` beside `DiskMap`. Prefer `diskmap-cli.exe` for
    Windows shell scripts. Confirm the version with `<program> --version`. This skill describes
-   DiskMap 2.0, including its scan methods and platform limits.
+   DiskMap 2.1. Version 2.0 has no `agent` category and no `diskmap_agents` tool.
 3. **DiskMap is not installed.** Tell the user what it is and where to get it
-   using the 2.0 releases and the setup reference. The user can download and install it, or
+   using the releases page and the setup reference. The user can download and install it, or
    authorize you to do so. Until then you can still give general advice from
    the cleanup guide, and identify any estimates as unmeasured. [Releases](https://github.com/zi7tian/diskmap/releases)
 
@@ -59,6 +60,7 @@ configuration, so ask before running that command.
 | `diskmap_explain` | Everything about one file or folder: category and reason, owning package, processes using it, safety advice. | `path` (required) |
 | `diskmap_cleanup` | Caches, temp files, logs, trash and re-downloadable packages, with total reclaimable space. | `path`, `limit`, `min_mb` |
 | `diskmap_largest_files` | Largest files under a folder, optionally one category only. | `path`, `limit`, `category` |
+| `diskmap_agents` | What AI tools left behind: totals per tool, split into conversations, memory, working copies, models, program files and caches, with the cleanable part. | `path` |
 | `diskmap_user_view` | What the user is looking at and has selected in the DiskMap window. Use when they say "this one" or "the selected folder". | none |
 | `diskmap_show` | Jump to and highlight an item in the user's window, with a short note shown there. | `path` (required), `note` |
 
@@ -71,7 +73,8 @@ Typical session:
    results, and MFT publishes its tree at completion. Numbers are complete when `state` is `done`.
 3. `diskmap_summary` for the overview, then `diskmap_list` on the biggest folders until the space
    is explained. Use `diskmap_explain` before giving advice about a specific item.
-4. `diskmap_cleanup` to estimate what can be reclaimed safely.
+4. `diskmap_cleanup` to estimate what can be reclaimed safely, and `diskmap_agents` when the user
+   uses AI coding tools or local models. These often hold many gigabytes that nobody notices.
 5. When you talk about a specific item and the window is connected (`window_connected: true`), call
    `diskmap_show` so the user can see it on the map.
 
@@ -94,8 +97,8 @@ If they are in the middle of looking at something, ask before switching to a dif
   `Start-Process -Wait` when calling this executable from PowerShell. MCP clients launch it with
   process pipes, so `DiskMap.exe mcp` works. `diskmap-cli.exe` is suited to scripts.
 - Allow a generous timeout (10 minutes) for a whole drive. Progress goes to stderr unless `-q`.
-- The JSON has three parts: `status`, `summary` and `cleanup`. They use the same fields as the
-  MCP tools (see `references/results.md`).
+- The JSON has three parts, `status`, `summary` and `cleanup`, plus `agents` when AI tools left
+  files there. They use the same fields as the MCP tools (see `references/results.md`).
 - For anything deeper than the report, run `analyze` on a subfolder.
 - AI analysis retains the 1.x presentation of the largest 150 files per folder plus files in use
   when the scan started. Other files may appear as a group. `diskmap_explain` and `diskmap_show`
@@ -121,6 +124,7 @@ English. Translate the text when needed.
 | `user` | Documents, downloads, photos, projects | `ask_user` | Only the user decides. Point out large or old items; suggest archiving or moving. |
 | `cache` | Caches, temp files, logs, trash, re-downloadable packages and build outputs | `safe_to_clean` | Usually safe. Prefer the owning tool's clean command (cleanup guide). |
 | `other` | Application data: databases, VMs, containers, mail, app state | `caution` | Belongs to an app. Manage it through that app. |
+| `agent` | Conversations, memory, working copies, models and program files left by AI tools | `caution` | The system does not need them, but deleted conversations, memory and uncommitted work cannot be recovered. Their caches are `cache` and their settings `config`; the `agent` field still names the tool. |
 
 Also check the following fields and platform limits.
 
@@ -137,7 +141,7 @@ Also check the following fields and platform limits.
 - Windows in-use detection covers executables, DLLs, image mappings, and data mappings. Ordinary
   open handles without a file mapping remain a known gap, including with administrator rights.
 - On macOS, APFS snapshots and "purgeable" space are outside the file totals. In-use detection
-  collects executables and open regular files. The 2.0 macOS behavior awaits real-machine validation.
+  collects executables and open regular files. The macOS version awaits real-machine validation.
 - On Linux, hard links count once and virtual filesystems and duplicate mounts are skipped.
 
 ## 5. Safety rules
@@ -151,6 +155,13 @@ Also check the following fields and platform limits.
 - Before running any cleanup command, show the user the command, what it removes and roughly how
   much space it frees, and wait for a yes. Commands that need administrator rights should be run
   by the user.
+- A cache folder can hold other content, such as models inside `~/.cache`. DiskMap then reports
+  `caution` and `not_cache_size` for it: clean the caches inside, never the whole folder. The same
+  goes for `C:\Windows.old`, whose `Users` folder may still hold personal files.
+- Folders of AI tools can look disposable and still hold the only copy of something: Cursor keeps
+  all chats in `state.vscdb`, Playwright MCP profiles hold sign-ins, and worktrees can hold
+  uncommitted changes. Clean only the parts DiskMap marks `safe_to_clean`, and never clean the
+  folder of the agent session you are running in.
 - After cleanup, scan again (`diskmap_scan` with `rescan: true`, or a new `analyze`) and report
   how much space was actually freed.
 

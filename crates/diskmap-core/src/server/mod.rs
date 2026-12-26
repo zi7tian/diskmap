@@ -6,6 +6,7 @@
 pub mod instance;
 
 mod agent;
+mod appearance;
 mod catalog;
 mod saved;
 mod transport;
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use transport::{Header, Method, Request, Response, StatusCode};
+
+pub use appearance::window_background;
 
 use crate::app::App;
 use crate::i18n::{self, Text};
@@ -276,8 +279,18 @@ fn get(
             .replace('<', "\\u003c")
             .replace('>', "\\u003e")
             .replace('&', "\\u0026");
+        // 主题在首次绘制之前就要生效，所以和语言一样写进页面；取值已限制为短标识符。
+        let appearance = appearance::saved(&context.settings_path);
         let html = INDEX
             .replace("\"__DISKMAP_TOKEN__\"", &escaped)
+            .replace(
+                "__DISKMAP_THEME__",
+                appearance["theme"].as_str().unwrap_or("auto"),
+            )
+            .replace(
+                "__DISKMAP_MOTION__",
+                appearance["motion"].as_str().unwrap_or("auto"),
+            )
             .replace("__DISKMAP_LANG__", lang)
             .replace(
                 "<html lang=\"zh-CN\">",
@@ -347,6 +360,7 @@ fn get(
                 .map(|files| json!({"files": files})),
         ),
         "/api/search" => catalog::search(&context.app, query),
+        "/api/agents" => agent::usage(&context.app, query),
         "/api/saved" => saved::list(&context.app),
         _ => response(404, json!({"error": "not found"})),
     }
@@ -403,6 +417,12 @@ fn post(request: &mut Request, context: &Context, path: &str) -> HttpResponse {
                 }
                 _ => {}
             }
+            let appearance = match appearance::requested(&body) {
+                Ok(values) => values,
+                Err(field) => {
+                    return response(400, json!({"error": format!("invalid {field}")}));
+                }
+            };
             if let Some(lang) = body.get("lang") {
                 let lang = python_str(lang);
                 if i18n::norm(&lang).is_none() {
@@ -414,7 +434,19 @@ fn post(request: &mut Request, context: &Context, path: &str) -> HttpResponse {
                 let _ = i18n::save_lang_at(&context.settings_path, &lang);
                 context.app.invalidate_tree_responses();
             }
-            response(200, json!({"lang": i18n::current()}))
+            let mut out = json!({"lang": i18n::current()});
+            if !appearance.is_empty() {
+                for (key, value) in &appearance {
+                    out[key] = json!(value);
+                }
+                if let Err(error) =
+                    i18n::save_settings_at(&context.settings_path, appearance.iter().copied())
+                {
+                    // 本次已经生效，只是下次启动不会记得
+                    out["warning"] = json!(error.to_string());
+                }
+            }
+            response(200, out)
         }
         "/api/ui-state" => {
             context.app.set_ui_state(body);
@@ -451,6 +483,7 @@ fn meta(context: &Context) -> Value {
         .collect();
     json!({
         "classes": crate::classify::CLASSES,
+        "agents": crate::classify::tools().collect::<Vec<_>>(),
         "home": platform::home_dir().unwrap_or_else(|| PathBuf::from("~")),
         "disks": disks,
         "os": Os::current().key(),
@@ -535,6 +568,14 @@ fn asset(name: &str) -> Option<(&'static [u8], &'static str)> {
         "index.html" => Some((INDEX.as_bytes(), HTML_TYPE)),
         "app.js" => Some((
             include_bytes!("../../../../web/app.js"),
+            "text/javascript; charset=utf-8",
+        )),
+        "motion.js" => Some((
+            include_bytes!("../../../../web/motion.js"),
+            "text/javascript; charset=utf-8",
+        )),
+        "themes.js" => Some((
+            include_bytes!("../../../../web/themes.js"),
             "text/javascript; charset=utf-8",
         )),
         "style.css" => Some((

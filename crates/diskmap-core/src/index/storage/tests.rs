@@ -15,6 +15,7 @@ fn decode(index: &Index, bytes: &[u8]) -> io::Result<Index> {
         index.encoded_len(),
         index.os,
         index.root_path.clone(),
+        false,
     )
 }
 
@@ -85,6 +86,36 @@ fn preserves_windows_lookup_ranges_flags_links_and_empty_directories() {
     assert_eq!(restored.dir(DirId(3)).flags(), MOUNT);
     assert!(!restored.dir(DirId(4)).is_listed());
     assert_eq!((restored.root().nfiles(), restored.file_count()), (2, 3));
+}
+
+#[test]
+fn reads_the_seven_class_layout_of_2_0() {
+    let index = interleaved();
+    let encoded = encode(&index);
+    // 旧布局就是每条目录记录少了最后一个类别的 8 字节。
+    let (counts, rest) = encoded.split_at(COUNTS_BYTES);
+    let (dirs, tail) = rest.split_at(index.dir_count() * DIR_BYTES);
+    let mut old = counts.to_vec();
+    for record in dirs.chunks(DIR_BYTES) {
+        assert_eq!(record[DIR_BYTES_V1..], [0; 8], "样例里没有新类别");
+        old.extend_from_slice(&record[..DIR_BYTES_V1]);
+    }
+    old.extend_from_slice(tail);
+    let read = |bytes: &[u8], seven| {
+        Index::read_encoded(
+            bytes,
+            bytes.len() as u64,
+            index.os,
+            index.root_path.clone(),
+            seven,
+        )
+    };
+    assert_eq!(
+        format!("{:?}", read(&old, true).unwrap()),
+        format!("{index:?}")
+    );
+    assert!(read(&old, false).is_err());
+    assert!(read(&encoded, true).is_err());
 }
 
 #[test]

@@ -30,6 +30,24 @@ Space estimates come from DiskMap: use the `size` of the matching folder.
 | VM disk images (`.vmdk`, `.vdi`, `.qcow2`, `.vhdx`) | Delete or compact through the VM app | Category `other`/`user`: these hold whole systems |
 | Trash / Recycle Bin | Empty it from the file manager | Make sure the user does not need anything in it |
 
+## Any system: AI tools
+
+`diskmap_agents` lists these per tool. Close the tool first, and prefer its own cleanup.
+
+| What DiskMap shows | How to clean | Notes |
+|---|---|---|
+| Temporary workspace (`%TEMP%\claude`, `/tmp/claude-*`, `codex-*`) | Remove the folders of finished sessions | Skip the folder of the session that is running now |
+| Claude Code conversations (`~/.claude/projects`) | Set `cleanupPeriodDays` in `~/.claude/settings.json` to keep fewer days | Each project's `memory` folder is inside. Deleted conversations cannot be resumed |
+| Codex (`~/.codex`) | `sessions` and `archived_sessions` are the history; `packages` holds program versions that Codex updates itself | Ask before removing history |
+| Cursor `User/globalStorage/state.vscdb` | Delete old chats inside Cursor | All chats are in this one file, which can reach tens of GB. Never delete the file itself |
+| Kiro `kiro.kiroagent`, Windsurf `cascade`, Cline `tasks`, Crush `.crush` | Delete old conversations inside the tool | These are chat histories, whatever the name suggests |
+| OpenCode `~/.local/share/opencode/snapshot` | Can be removed while OpenCode is closed | Only the undo of past changes is lost; chats are in `opencode.db` |
+| Trae `logs/aha_log` | Remove, and turn on automatic log cleanup in Trae's disk settings | Can reach tens of GB |
+| Worktrees (`worktrees` folders) | Check `git status` inside, then `git worktree remove <path>` from the main repository | Can hold uncommitted changes |
+| Playwright MCP profiles (`ms-playwright-mcp`) | Ask | Holds browser sign-ins even though it sits among caches |
+| `*-updater` folders in `%LOCALAPPDATA%` | Safe to remove | Installers left by automatic updates |
+| A tool marked `retired` | Ask whether anything in it is still needed, then remove its folder | Settings may still contain API keys |
+
 ## Linux
 
 | What DiskMap shows | How to clean | Notes |
@@ -67,11 +85,13 @@ Space estimates come from DiskMap: use the `size` of the matching folder.
 |---|---|---|
 | `%TEMP%` (`C:\Users\<name>\AppData\Local\Temp`), `C:\Windows\Temp` | Settings → System → Storage → Temporary files, or Disk Cleanup (`cleanmgr`) | Files in use are skipped automatically |
 | `C:\Windows\SoftwareDistribution\Download`, Delivery Optimization | Settings → System → Storage → Temporary files ("Windows Update Cleanup", "Delivery Optimization Files") | |
-| `C:\Windows.old` | Temporary files → "Previous Windows installation(s)" | Removes the option to roll back the last upgrade |
+| `C:\Windows.old` | Temporary files → "Previous Windows installation(s)" | Removes the option to roll back the last upgrade. Check `Windows.old\Users` for personal files that were never moved |
 | `C:\Windows\WinSxS` | `Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore`, then `/StartComponentCleanup` **(admin)** | Use component servicing to clean it. A whole-volume MFT scan counts hard links once. Generic scans can overstate the size through repeated hard links |
 | `hiberfil.sys` (category `core`) | `powercfg /hibernate off` **(admin)** removes it; `powercfg /h /type reduced` shrinks it | Turning hibernation off also disables Fast Startup |
 | `pagefile.sys` (category `core`) | System → Advanced system settings → Performance → Virtual memory | Leave on automatic unless the user knows why |
-| `C:\Windows\Installer`, `C:\ProgramData\Package Cache` | Do not delete | Needed to repair, update and uninstall programs |
+| `C:\ProgramData\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts` | Remove the contents | Driver installers already used by the NVIDIA App |
+| Fonts (`%LOCALAPPDATA%\Microsoft\Windows\Fonts`) | Settings → Personalization → Fonts → Uninstall | Fonts installed for this user; large CJK collections add up |
+| `C:\Windows\Installer`, `C:\ProgramData\Package Cache`, `%LOCALAPPDATA%\Package Cache` | Do not delete | Needed to repair, update and uninstall programs |
 | System Restore (`System Volume Information`, usually unreadable) | System Properties → System Protection → Configure | Lower the maximum usage instead of deleting points one by one |
 | WSL disks (`ext4.vhdx`) | Clean up inside the distribution first; `wsl --manage <distro> --set-sparse true` lets the disk shrink automatically | Run `wsl --shutdown` first |
 | Docker Desktop (`docker_data.vhdx`) | `docker system prune` inside Docker, then Docker Desktop → Troubleshoot → Clean / Purge data if needed | Purge removes all images and containers: ask |

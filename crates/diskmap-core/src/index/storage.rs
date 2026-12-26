@@ -5,12 +5,16 @@ use std::io::{self, Read, Write};
 use super::*;
 
 const COUNTS_BYTES: usize = 12;
-const DIR_BYTES: usize = 48 + 8 * NCLS;
+/// 目录记录里各类别大小之前的部分。
+const DIR_FIXED_BYTES: usize = 48;
+const DIR_BYTES: usize = DIR_FIXED_BYTES + 8 * NCLS;
+/// 2.0 保存的结果只有七个类别，记录短 8 字节；读入时新类别补零。
+const DIR_BYTES_V1: usize = DIR_FIXED_BYTES + 8 * 7;
 const FILE_BYTES: usize = 16;
 const BUFFER_BYTES: usize = 64 * 1024;
 
 impl Index {
-    pub(crate) const MIN_ENCODED_LEN: u64 = (COUNTS_BYTES + DIR_BYTES) as u64;
+    pub(crate) const MIN_ENCODED_LEN: u64 = (COUNTS_BYTES + DIR_BYTES_V1) as u64;
     pub(crate) const MAX_ENCODED_LEN: u64 =
         COUNTS_BYTES as u64 + u32::MAX as u64 * (DIR_BYTES + FILE_BYTES + 1) as u64;
 
@@ -19,6 +23,7 @@ impl Index {
             self.dirs.len() as u64,
             self.files.len() as u64,
             self.names.len() as u64,
+            DIR_BYTES,
         )
     }
 
@@ -33,19 +38,30 @@ impl Index {
         out.write_all(&self.names)
     }
 
+    /// `seven_classes` 表示 2.0 写入的旧布局。
     pub(crate) fn read_encoded(
         mut input: impl Read,
         length: u64,
         os: Os,
         root_path: PathBuf,
+        seven_classes: bool,
     ) -> io::Result<Index> {
         let mut counts = [0; COUNTS_BYTES];
         input.read_exact(&mut counts)?;
         let [ndirs, nfiles, nnames] = [u32_at(&counts, 0), u32_at(&counts, 4), u32_at(&counts, 8)];
-        if ndirs == 0 || length != encoded_len(ndirs.into(), nfiles.into(), nnames.into()) {
+        let width = if seven_classes {
+            DIR_BYTES_V1
+        } else {
+            DIR_BYTES
+        };
+        if ndirs == 0 || length != encoded_len(ndirs.into(), nfiles.into(), nnames.into(), width) {
             return Err(invalid_index());
         }
-        let dirs = read_records(&mut input, ndirs as usize, decode_dir)?;
+        let dirs = if seven_classes {
+            read_records(&mut input, ndirs as usize, decode_dir::<DIR_BYTES_V1>)?
+        } else {
+            read_records(&mut input, ndirs as usize, decode_dir::<DIR_BYTES>)?
+        };
         let files = read_records(&mut input, nfiles as usize, decode_file)?;
         let mut names = Vec::new();
         input.take(nnames.into()).read_to_end(&mut names)?;
@@ -268,8 +284,8 @@ fn validate_windows_name(name: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn encoded_len(ndirs: u64, nfiles: u64, nnames: u64) -> u64 {
-    COUNTS_BYTES as u64 + ndirs * DIR_BYTES as u64 + nfiles * FILE_BYTES as u64 + nnames
+fn encoded_len(ndirs: u64, nfiles: u64, nnames: u64, dir_bytes: usize) -> u64 {
+    COUNTS_BYTES as u64 + ndirs * dir_bytes as u64 + nfiles * FILE_BYTES as u64 + nnames
 }
 
 fn write_records<T, const WIDTH: usize>(
@@ -332,7 +348,7 @@ fn encode_dir(d: &DirNode, bytes: &mut [u8; DIR_BYTES]) {
     }
 }
 
-fn decode_dir(bytes: &[u8; DIR_BYTES]) -> DirNode {
+fn decode_dir<const WIDTH: usize>(bytes: &[u8; WIDTH]) -> DirNode {
     DirNode {
         name_off: u32_at(bytes, 0),
         name_len: u16::from_le_bytes([bytes[4], bytes[5]]),
@@ -347,7 +363,10 @@ fn decode_dir(bytes: &[u8; DIR_BYTES]) -> DirNode {
         nfiles: u32_at(bytes, 32),
         ndirs: u32_at(bytes, 36),
         size: u64_at(bytes, 40),
-        csz: std::array::from_fn(|i| u64_at(bytes, 48 + i * 8)),
+        csz: std::array::from_fn(|i| {
+            let at = DIR_FIXED_BYTES + i * 8;
+            if at < WIDTH { u64_at(bytes, at) } else { 0 }
+        }),
     }
 }
 
