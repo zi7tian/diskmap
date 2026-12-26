@@ -2,18 +2,17 @@
 
 ## Download
 
-Select a **2.0** release, including prereleases, on the releases page. Replace `<v>` below with
-the version without a leading `v`.
+Take the latest release. Replace `<v>` below with the version without a leading `v`.
 [Releases](https://github.com/zi7tian/diskmap/releases), [source code](https://github.com/zi7tian/diskmap)
 
 | System | File | Install |
 |---|---|---|
-| Windows 10/11 (x64) | `DiskMap-<v>-windows-x64-setup.exe` | NSIS installer for the current user, normally `%LOCALAPPDATA%\Programs\DiskMap` |
-| Windows 10/11 (x64) | `DiskMap-<v>-windows-x64.msi` | MSI installer requiring administrator approval, normally `C:\Program Files\DiskMap` |
+| Windows 10/11 (x64) | `DiskMap-<v>-windows-x64-setup.exe` | Installs for the current user, normally in `%LOCALAPPDATA%\Programs\DiskMap`; no administrator rights needed |
 | Windows 10/11 (x64) | `DiskMap-<v>-windows-x64-portable.zip` | Extract `DiskMap.exe` and `diskmap-cli.exe` into the same directory |
 | macOS 11+ (Apple silicon) | `DiskMap-<v>-macos-arm64.dmg` | Open and drag DiskMap into Applications |
 | macOS 11+ (Intel) | `DiskMap-<v>-macos-x64.dmg` | Same as above |
 | Linux (x64, glibc 2.35+) | `DiskMap-<v>-linux-x64.deb` | `sudo apt install ./DiskMap-<v>-linux-x64.deb`; the package is named `disk-map` (`sudo apt remove disk-map` uninstalls it) |
+| Linux (x64, glibc 2.35+) | `DiskMap-<v>-linux-x64.rpm` | Fedora: `sudo dnf install ./DiskMap-<v>-linux-x64.rpm`; the package is also named `disk-map` |
 | Linux (x64, glibc 2.35+) | `DiskMap-<v>-linux-x64.AppImage` | Requires FUSE 2. Give it execute permission in the file manager, then open it |
 | Linux (x64, glibc 2.35+) | `DiskMap-<v>-linux-x64.tar.gz` | Extract and run `./DiskMap`. `./install-desktop.sh` adds a user menu entry |
 
@@ -27,20 +26,19 @@ Without FUSE, run `./DiskMap-<v>-linux-x64.AppImage --appimage-extract-and-run`.
 mode, use `"args": ["--appimage-extract-and-run", "mcp"]`.
 [AppImage extract-and-run guide](https://docs.appimage.org/user-guide/troubleshooting/fuse.html#extract-and-run-type-2-appimages)
 
-Each desktop package includes `diskmap-cli` beside `DiskMap`. A CLI-only download is also
-available as `diskmap-cli-<v>-<platform>.zip` on Windows or `.tar.gz` elsewhere. Platform names
-are `windows-x64`, `macos-arm64`, `macos-x64`, and `linux-x64`. It supports reports, MCP, and a
-browser UI. Release attachments also include `diskmap-skill.zip` and `SHA256SUMS.txt`.
+Each package includes `diskmap-cli` beside `DiskMap`. It supports reports, MCP, and a browser UI.
+There is no separate CLI download since 2.1. Release attachments also include `diskmap-skill.zip`
+and `SHA256SUMS.txt`.
 
-On a Mac, Apple menu → About This Mac identifies Apple silicon or Intel. The 2.0 macOS build
-awaits real-machine validation.
+On a Mac, Apple menu → About This Mac identifies Apple silicon or Intel. The macOS build awaits
+real-machine validation.
 
 Linux tar.gz requires WebKitGTK 4.1. Runtime packages are `libwebkit2gtk-4.1-0` on Debian/Ubuntu,
 `webkit2gtk4.1` on Fedora, and `webkit2gtk-4.1` on Arch. Desktop source builds use the corresponding
 `libwebkit2gtk-4.1-dev`, `webkit2gtk4.1-devel`, or `webkit2gtk-4.1` package plus build tools.
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
 
-Source builds require Rust 1.90+ and the platform compiler toolchain. Build the desktop program
+Source builds require Rust 1.92+ and the platform compiler toolchain. Build the desktop program
 with Tauri's system development dependencies installed. Run these commands at the repository root.
 
 ```bash
@@ -83,15 +81,14 @@ actual directory names before writing JSON.
 
 | Install | Program path |
 |---|---|
-| Windows NSIS | `%LOCALAPPDATA%\Programs\DiskMap\DiskMap.exe` |
-| Windows MSI | `C:\Program Files\DiskMap\DiskMap.exe` |
+| Windows installer | `%LOCALAPPDATA%\Programs\DiskMap\DiskMap.exe` |
+| Windows 2.0 MSI | `C:\Program Files\DiskMap\DiskMap.exe` |
 | Windows portable | `DiskMap.exe` in the extraction directory |
 | macOS app | `/Applications/DiskMap.app/Contents/MacOS/DiskMap` |
-| Linux deb | `/usr/bin/DiskMap` |
+| Linux deb, rpm | `/usr/bin/DiskMap` |
 | Linux tar.gz | `DiskMap` in the extraction directory |
 | Linux AppImage | Absolute path to the executable `.AppImage` file |
 | Rust source build | `target/release/DiskMap` in the repository, with `.exe` on Windows |
-| CLI-only download | Absolute path to the extracted `diskmap-cli`, with `.exe` on Windows |
 
 `diskmap-cli mcp` provides the same MCP interface. For desktop packages, replace the final
 `DiskMap` component with `diskmap-cli`, or `DiskMap.exe` with `diskmap-cli.exe`. In the macOS app,
@@ -182,7 +179,7 @@ command = "<program>"
 args = ["mcp"]
 ```
 
-On Windows, escape JSON backslashes. An NSIS example is
+On Windows, escape JSON backslashes, for example
 `"command": "C:\\Users\\me\\AppData\\Local\\Programs\\DiskMap\\DiskMap.exe"`.
 In TOML, either escape backslashes in double-quoted strings or use a single-quoted literal string.
 
@@ -213,10 +210,11 @@ append `--lang en` to the Claude Code registration command after `mcp`.
 | Windows | `%LOCALAPPDATA%\DiskMap` | `%APPDATA%\DiskMap` |
 
 `DISKMAP_CACHE_DIR` and `DISKMAP_CONFIG_DIR` override those directories, including for tests.
-Settings, instance format, and the nine MCP tool names and arguments are shared with 1.x.
-For an upgrade, close the old window, install 2.0, update the MCP executable path, and replace
-the skill folder or uploaded zip. Old downloaded executables and extracted directories can be
-removed once their processes have exited. Existing settings carry over.
+Settings, instance format, and the names and arguments of the first nine MCP tools are shared with
+1.x and 2.0; `diskmap_agents` is new in 2.1. For an upgrade, close the old window, install the new
+version, update the MCP executable path if it changed, and replace the skill folder or uploaded
+zip. A 2.0 installed from the MSI is not replaced by the new installer: uninstall it first in
+Settings → Apps → Installed apps. Existing settings and saved scans carry over.
 
 ## Troubleshooting
 

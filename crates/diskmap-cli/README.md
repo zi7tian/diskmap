@@ -17,7 +17,7 @@ diskmap-cli --selftest [--report 文件] [--lang zh|en]
 `scan` 不加载软件包数据库，只输出扫描统计，不写结果文件；`peak_rss_bytes` 为进程峰值，Linux 从
 VmHWM 读取，Windows 从 PeakWorkingSetSize 读取，macOS 当前为 null。MFT 的自动选择与回退由 core 决定。
 
-MCP 使用换行分隔的 JSON-RPC，支持 2025-11-25、2025-06-18、2025-03-26、2024-11-05 和全部九个工具。
+MCP 使用换行分隔的 JSON-RPC，支持 2025-11-25、2025-06-18、2025-03-26、2024-11-05 和全部十个工具。
 默认动态读取 instance.json；窗口可用时经只连接 127.0.0.1 的 TCP HTTP 客户端工作，否则直接在本进程中
 调用 App / analysis，不创建 HTTP 服务或实例登记。`--no-attach` 或非空 `DISKMAP_NO_ATTACH` 禁止接入窗口。
 stdout 仅含协议消息；工具并发执行，不阻塞 ping。EOF 后按旧版等待在途工具，随后取消后台任务。
