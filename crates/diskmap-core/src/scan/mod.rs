@@ -563,7 +563,13 @@ impl Inner {
 
     /// 扫描线程的入口：扫描，然后记录结果。
     fn run(&self) -> ScanState {
-        let error = match catch_unwind(AssertUnwindSafe(|| self.scan_all())) {
+        let error = match catch_unwind(AssertUnwindSafe(|| {
+            self.scan_all()?;
+            if !self.cancelled.load(Relaxed) {
+                write(&self.index).classify_marked(&self.classifier);
+            }
+            Ok(())
+        })) {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e),
             Err(_) => Some(internal_error()),

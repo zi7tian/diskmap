@@ -773,15 +773,32 @@ fn matches_legacy_in_both_languages() {
     );
 }
 
-/// `dense` 里合并的小文件混有一个 1000 字节的个人文件。旧版把整块都算进可清理的空间，
-/// 2.1 按每个文件的类别统计；合并项本身的大小不变。
+/// `dense` 里合并的 15 个小文件混有一个 1000 字节的个人文件。旧版把整块都算进可清理的空间，
+/// 2.1 只算其中的缓存；列出目录内容时的合并项不变。
 fn adapt_mixed_group(expected: &mut Value) {
+    fn candidate(item: &mut Value) {
+        if item["type"] == "group" && item["bytes"] == 15_105 {
+            item["bytes"] = json!(14_105);
+            item["size"] = json!("13.8 KB");
+            item["count"] = json!(14);
+            let note = item["note"].as_str().unwrap();
+            item["note"] = json!(
+                note.replace(" 15 ", " 14 ")
+                    .replace("15 smaller", "14 smaller")
+            );
+        }
+    }
     fn fix(value: &mut Value) {
         match value {
             Value::Object(map) => {
                 if map.get("reclaimable_bytes") == Some(&json!(178_530)) {
                     map.insert("reclaimable_bytes".into(), json!(177_530));
                     map.insert("reclaimable_size".into(), json!("173 KB"));
+                }
+                for key in ["candidates", "top_candidates"] {
+                    if let Some(Value::Array(items)) = map.get_mut(key) {
+                        items.iter_mut().for_each(candidate);
+                    }
                 }
                 map.values_mut().for_each(fix);
             }

@@ -21,7 +21,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::classify::{DirClass, ReasonId};
+use crate::classify::{Classifier, DirClass, ReasonId};
 use crate::model::{Category, NCLS};
 use crate::platform::Os;
 
@@ -404,6 +404,84 @@ impl Index {
         self.dirs[dir.idx()].flags |= flags & !LISTED;
     }
 
+    /// 从 `start` 起重新分类整棵子树。结构、名字、大小、计数和标志都不变，只更新类别、原因和各类别的合计。
+    ///
+    /// 原来是系统核心的内容保持不变：扫描 NTFS 时按记录编号认出的元文件，单凭名字分不出来。
+    pub fn reclassify(&mut self, start: DirId, class: DirClass, rules: &Classifier) {
+        const CORE: u8 = Category::Core as u8;
+        let before = self.dirs[start.idx()].csz;
+        let mut visited = Vec::new();
+        let mut stack = vec![(start, class, self.dir_path(start))];
+        while let Some((id, class, path)) = stack.pop() {
+            let class = rules.marked_class(class, &path, |name| self.find_file(id, name).is_some());
+            let context = rules.enter_dir(class, &path);
+            let node = &mut self.dirs[id.idx()];
+            if node.category != CORE {
+                node.category = class.0 as u8;
+            }
+            node.reason = class.1.0;
+            let files = node.files_start as usize..(node.files_start + node.files_len) as usize;
+            let dirs = node.dirs_start..node.dirs_start + node.dirs_len;
+            let mut sizes = [0u64; NCLS];
+            for i in files {
+                let file = self.files[i];
+                let category = if file.category == CORE {
+                    CORE
+                } else {
+                    let name = os_str(self.name_bytes(file.name_off, file.name_len));
+                    rules.file_class(&context, name) as u8
+                };
+                self.files[i].category = category;
+                if file.flags & UNCOUNTED == 0 {
+                    sizes[category as usize] += file.size;
+                }
+            }
+            self.dirs[id.idx()].csz = sizes;
+            visited.push(id);
+            for child in dirs {
+                let node = &self.dirs[child as usize];
+                let name = os_str(self.name_bytes(node.name_off, node.name_len));
+                let path = path.join(name);
+                stack.push((DirId(child), rules.dir_class(&context, name, &path), path));
+            }
+        }
+        // 子目录的编号总比上级大，从大到小累加即得到整棵子树的合计
+        visited.sort_unstable_by(|a, b| b.cmp(a));
+        for id in visited.into_iter().filter(|&id| id != start) {
+            let node = &self.dirs[id.idx()];
+            let (parent, sizes) = (node.parent as usize, node.csz);
+            for (sum, add) in self.dirs[parent].csz.iter_mut().zip(sizes) {
+                *sum += add;
+            }
+        }
+        let after = self.dirs[start.idx()].csz;
+        let mut parent = self.dirs[start.idx()].parent;
+        while parent != NO_PARENT {
+            let node = &mut self.dirs[parent as usize];
+            for (sum, (old, new)) in node.csz.iter_mut().zip(before.into_iter().zip(after)) {
+                *sum = *sum - old + new;
+            }
+            parent = node.parent;
+        }
+    }
+
+    /// 扫描结束后调用一次：有些目录要看里面有什么文件才能确定用途，见 [`Classifier::marked_class`]。
+    pub fn classify_marked(&mut self, rules: &Classifier) {
+        for id in (0..self.dirs.len() as u32).map(DirId) {
+            let class = self.dir(id).class();
+            // 大多数目录凭类别或文件名就能排除，不需要拼出路径
+            if !rules.has_marker(class, |name| self.find_file(id, name).is_some()) {
+                continue;
+            }
+            let path = self.dir_path(id);
+            let marked =
+                rules.marked_class(class, &path, |name| self.find_file(id, name).is_some());
+            if marked != class {
+                self.reclassify(id, marked, rules);
+            }
+        }
+    }
+
     fn push_name(&mut self, name: &OsStr) -> (u32, u16) {
         let bytes = name.as_encoded_bytes();
         let off = self.names.len() as u32;
@@ -609,12 +687,33 @@ impl<'a> Dir<'a> {
     }
 
     /// 缓存目录里不属于缓存的字节数，例如 `~/.cache` 里下载的模型；其他目录为 0。
-    /// 不为 0 时不能建议把整个目录删掉。
     pub fn not_cache(&self) -> u64 {
         match self.category() {
             Category::Cache => self.size() - self.category_sizes()[Category::Cache.index()],
             _ => 0,
         }
+    }
+
+    /// 可以整个清理的缓存目录：里面没有其他类别的文件，也没有读不到内容的其他目录。
+    ///
+    /// 不能只看字节数：NTFS 把很小的文件存在文件表里，占用为 0，登录令牌正是这样的文件。
+    pub fn is_only_cache(&self) -> bool {
+        if self.category() != Category::Cache || self.not_cache() > 0 {
+            return false;
+        }
+        let mut stack = vec![*self];
+        while let Some(dir) = stack.pop() {
+            if dir.files().any(|file| file.category() != Category::Cache) {
+                return false;
+            }
+            for child in dir.subdirs() {
+                if child.category() != Category::Cache && child.flags() & DENIED != 0 {
+                    return false;
+                }
+                stack.push(child);
+            }
+        }
+        true
     }
 
     /// 直接子目录，按名字排序。
@@ -986,6 +1085,72 @@ mod tests {
         let mut all = vec![w, x, y, z];
         all.sort_by(|p, q| ix.cmp_file_order(*p, *q));
         assert_eq!(all, [z, y, x, w]);
+    }
+
+    #[test]
+    fn only_cache_needs_every_entry_to_be_cache() {
+        const CACHE: DirClass = (Category::Cache, ReasonId(0));
+        let only_cache = |size, category, folder: DirClass, flags| {
+            let mut ix = Index::new(Os::Linux, Path::new("/r"), CACHE);
+            let sub = NewDir {
+                name: os("sub"),
+                class: folder,
+                flags,
+            };
+            let file = NewFile {
+                name: os("f"),
+                size,
+                category,
+                linked: false,
+            };
+            let sub = ix.fill_dir(DirId::ROOT, &[sub], &[]).unwrap().dirs.start;
+            ix.fill_dir(DirId(sub), &[], &[file]).unwrap();
+            (ix.root().is_only_cache(), ix.root().not_cache())
+        };
+        assert_eq!(only_cache(9, Category::Cache, CACHE, 0), (true, 0));
+        assert_eq!(only_cache(9, Category::Config, CACHE, 0), (false, 9));
+        // 占用为 0 的小文件和读不到的目录同样要紧
+        assert_eq!(only_cache(0, Category::Config, CACHE, 0), (false, 0));
+        assert_eq!(only_cache(0, Category::Cache, OTHER, DENIED), (false, 0));
+        assert_eq!(only_cache(0, Category::Cache, CACHE, DENIED), (true, 0));
+        assert_eq!(only_cache(0, Category::Cache, OTHER, 0), (true, 0));
+    }
+
+    #[test]
+    fn reclassifying_keeps_the_structure_and_hidden_links() {
+        let rules = Classifier::with_options(
+            None,
+            &[],
+            crate::classify::ClassifierOptions::for_os(Os::Linux),
+        );
+        let mut ix = Index::new(Os::Linux, Path::new("/data"), OTHER);
+        let top = ix
+            .fill_dir(DirId::ROOT, &dirs(&["a", "b"]), &[linked("l1", 50)])
+            .unwrap();
+        let (a, b) = (DirId(top.dirs.start), DirId(top.dirs.start + 1));
+        ix.fill_dir(a, &dirs(&["__pycache__"]), &[linked("l2", 50)])
+            .unwrap();
+        let pyc = NewFile {
+            name: os("m.pyc"),
+            size: 7,
+            category: Category::Other,
+            linked: false,
+        };
+        ix.fill_dir(DirId(b.0 + 1), &[], &[pyc]).unwrap();
+        ix.count_file(DirId::ROOT, FileId(top.files.start));
+        let before = (ix.root().size(), ix.root().nfiles(), ix.file_count());
+        // 只重新分类子树，上级的合计也要跟着变
+        let class = rules.root_class(Path::new("/data/a"));
+        ix.reclassify(a, class, &rules);
+        assert_eq!(
+            (ix.root().size(), ix.root().nfiles(), ix.file_count()),
+            before
+        );
+        let sizes = ix.root().category_sizes();
+        assert_eq!(sizes[Category::Cache.index()], 7);
+        assert_eq!(sizes.iter().sum::<u64>(), 57);
+        assert_eq!(ix.dir(a).category_sizes().iter().sum::<u64>(), 7);
+        assert_eq!(ix.dir(b).category(), Category::Other);
     }
 
     #[test]

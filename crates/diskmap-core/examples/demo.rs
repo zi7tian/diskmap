@@ -62,6 +62,9 @@ const FILES: &[(&str, f64)] = &[
     (r"~\.local\bin\claude.exe", 0.24),
     (r"~\AppData\Local\Programs\cursor\Cursor.exe", 0.21),
     (r"~\AppData\Local\cursor-updater\installer.exe", 0.72),
+    // cargo 的编译目录靠这两个文件认出来
+    (r"~\Projects\larkvale\target\.rustc_info.json", 0.000_002),
+    (r"~\Projects\larkvale\target\CACHEDIR.TAG", 0.000_001),
     // 程序和游戏
     (r"Program Files\Tideglass\Tideglass.exe", 0.18),
     (r"Program Files\Tideglass\Content\Tideglass.pak", 19.4),
@@ -474,6 +477,7 @@ fn main() {
     let class = classifier.root_class(root);
     let mut index = Index::new(Os::Windows, root, class);
     disk.write(&mut index, &classifier, DirId::ROOT, class, root);
+    index.classify_marked(&classifier);
     let progress = Progress {
         state: ScanState::Done,
         error: None,

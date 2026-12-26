@@ -12,6 +12,8 @@
 //! 5. 任何位置都认得的名字（[`names`]、[`agents`] 的文件夹名、[`CACHE_DIR_NAMES`]）；
 //! 6. 沿用上级目录的类别。
 //!
+//! 扫描结束后，再用 [`Classifier::marked_class`] 认出要看目录内容才能确定的目录。
+//!
 //! 标成 [`Category::Cache`] 就是告诉用户可以清理，所以宁可少标：删掉以后得不回来的内容不能归为缓存。
 
 mod agents;
@@ -71,6 +73,7 @@ const OTHER_DRIVE: ReasonId = ReasonId(9);
 const UPDATER: ReasonId = ReasonId(10);
 const PARTIAL: ReasonId = ReasonId(11);
 const APP_CONFIG: ReasonId = ReasonId(12);
+const CARGO_OUTPUT: ReasonId = ReasonId(13);
 
 /// 一个原因附带的性质，与原因表同序。
 #[derive(Clone, Copy, Debug, Default)]
@@ -334,6 +337,35 @@ impl Classifier {
             return Some(self.part(origin.tool, Part::Cache));
         }
         Some((category, rule.reason))
+    }
+
+    /// 目录里有没有 [`Self::marked_class`] 认得的标志文件。先用它筛选，不需要路径。
+    pub fn has_marker(&self, class: DirClass, has_file: impl Fn(&OsStr) -> bool) -> bool {
+        matches!(class.0, Category::User | Category::Other | Category::Agent)
+            && names::CARGO_OUTPUT
+                .iter()
+                .all(|name| has_file(OsStr::new(name)))
+    }
+
+    /// 有些目录单凭名字不能确定，要看里面的文件。cargo 的编译目录默认叫 `target`，也可以改名，
+    /// 但总有它自己写下的两个文件。盘根目录、主目录和项目本身即使被设成编译目录也不算。
+    pub fn marked_class(
+        &self,
+        class: DirClass,
+        path: &Path,
+        has_file: impl Fn(&OsStr) -> bool,
+    ) -> DirClass {
+        if !self.has_marker(class, &has_file)
+            || has_file(OsStr::new("Cargo.toml"))
+            || self.place(path.as_os_str().as_encoded_bytes()) != Place::Plain
+        {
+            return class;
+        }
+        match self.traits_of(class.1).origin {
+            // AI 工具的工作副本里编译出来的内容
+            Some(origin) => self.part(origin.tool, Part::Cache),
+            None => (Category::Cache, CARGO_OUTPUT),
+        }
     }
 
     /// 每个文件只查文件名；不分配、不拼接完整路径。

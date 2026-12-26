@@ -11,7 +11,7 @@ use super::human;
 use super::query::{Context, add_note, display, pct, safety};
 use crate::classify::{Origin, Part, tool};
 use crate::index::{Dir, DirId, FileId};
-use crate::model::Category;
+use crate::model::{Category, NCLS};
 
 /// 某个工具某种用途的内容。
 #[derive(Default)]
@@ -74,11 +74,7 @@ impl Context<'_> {
                 stack.push(child.id());
             }
             match origin {
-                // 工具目录里直接放的文件各有用途：设置、凭据、聊天数据库
-                Some(Origin {
-                    part: Part::Data, ..
-                }) => {}
-                Some(origin) => {
+                Some(origin) if origin.part != Part::Data && own.all(origin.part.category()) => {
                     usages.entry(origin).or_default().add(own.bytes, own.files);
                     if self.starts_here(dir, origin) {
                         usages
@@ -88,7 +84,9 @@ impl Context<'_> {
                     }
                     continue;
                 }
-                None if own.named_bytes == 0 => continue,
+                // 工具目录里直接放的文件各有用途：设置、凭据、聊天数据库；会话目录里也可能有日志
+                Some(_) => {}
+                None if !own.has_named() => continue,
                 None => {}
             }
             for file in dir.files() {
@@ -202,16 +200,11 @@ impl Context<'_> {
 /// 不在工具目录里、单凭名字认出的文件可能属于的类别：`AGENTS.md`、`.claude.json`。
 const NAMED: [Category; 2] = [Category::Agent, Category::Config];
 
-fn named_bytes(dir: Dir<'_>) -> u64 {
-    let sizes = dir.category_sizes();
-    NAMED.iter().map(|category| sizes[category.index()]).sum()
-}
-
 /// 直接放在一个目录里的文件合计，由目录的累计值减去各子目录得到。
 struct Own {
     bytes: u64,
     files: u64,
-    named_bytes: u64,
+    sizes: [u64; NCLS],
 }
 
 impl Own {
@@ -219,13 +212,26 @@ impl Own {
         Self {
             bytes: dir.size(),
             files: dir.nfiles(),
-            named_bytes: named_bytes(dir),
+            sizes: dir.category_sizes(),
         }
     }
 
     fn subtract(&mut self, child: Dir<'_>) {
         self.bytes -= child.size();
         self.files -= child.nfiles();
-        self.named_bytes -= named_bytes(child);
+        for (own, inside) in self.sizes.iter_mut().zip(child.category_sizes()) {
+            *own -= inside;
+        }
+    }
+
+    /// 全部属于这一类，不需要逐个文件看。
+    fn all(&self, category: Category) -> bool {
+        self.sizes[category.index()] == self.bytes
+    }
+
+    fn has_named(&self) -> bool {
+        NAMED
+            .iter()
+            .any(|category| self.sizes[category.index()] > 0)
     }
 }

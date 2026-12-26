@@ -11,7 +11,7 @@ const MIN_PX_AREA = 24;    // 小于该像素面积的项目由后端合并
 
 const S = {
   meta: null, status: null,
-  fullIndex: false, largest: null, largestRequest: null, navigation: null,
+  fullIndex: false, largest: null, largestRequest: null, navigation: null, visits: 0,
   agents: null, agentsRequest: null, openTool: null, allTools: false,
   savedScans: [], savedListSeq: 0, openingSaved: false, scanRevision: 0,
   root: null, viewPath: null, tree: null, totals: null,
@@ -586,7 +586,8 @@ function transition(before, live) {
       }
     };
   }
-  const current = { e: 0, stop: null };
+  // 镜头推拉时画面和最终位置对不上，这段时间不响应点击，免得点到别的东西
+  const current = { e: 0, stop: null, camera: !!(entered || left) };
   move = current;
   drawOverlay();
   current.stop = Motion.run(ms, (t) => {
@@ -752,6 +753,7 @@ let busyTimer = 0;
 async function loadView(path, opts = {}) {
   if (!S.fullIndex) return loadTree(path, opts);
   if (opts.live) return S.navigation ? false : loadTree(path, opts);
+  S.visits += 1;
   const navigation = {};
   S.navigation = navigation;
   try {
@@ -1012,18 +1014,20 @@ function bindAgents() {
 
 /** 跳到某个文件或文件夹：在上级里显示它，能看出和周围的大小对比；太小看不清时直接进入。 */
 async function showPath(path) {
+  const visits = S.visits;
   let info;
   try {
     info = await api(`/api/info?path=${encodeURIComponent(path)}`);
   } catch (e) { toast(e.message); return null; }
+  if (S.visits !== visits) return null;   // 等待时用户已经去了别处，不把他拉回来
   $('welcome').hidden = true;
   const target = info.path;
   const isRoot = target === S.root;
   const parent = isRoot ? target : parentPath(target);
-  if (S.viewPath !== parent) await loadView(parent);
+  if (S.viewPath !== parent && !await loadView(parent)) return null;
   let n = findByPath(target);
   if ((!n || !(n.w > 4 && n.h > 4)) && info.type === 'dir' && !isRoot) {
-    await loadView(target);
+    if (!await loadView(target)) return null;
     n = S.tree;
   }
   if (n) {
@@ -1184,10 +1188,15 @@ function renderDetail(n, info) {
   const warnCls = c === RUNNING ? RUNNING : (sc != null ? sc : c);
   let warn = warnText(c) || warnText(warnCls);
   if (warn && (c === 2 || sc === 2) && pkg && !isDir) warn += uninstallHint(pkg);
-  if (info && info.kept) {
+  if (isDir && !info && warnCls === CACHE) {
+    warn = '';   // 要等后端确认里面只有缓存，不能先说可以清理
+  } else if (info && info.kept != null) {
     const kept = fmtBytes(info.kept);
-    warn = L(`这个缓存文件夹里有 ${kept} 不是缓存（例如下载的模型、设置或个人文件）。不要整个删除，进去只清理绿色的部分。`,
-      `${kept} inside this cache folder is not cache (downloaded models, settings or personal files, for example). Do not delete it as a whole: open it and clean only the green parts.`);
+    const what = info.kept > 0
+      ? L(`有 ${kept} 不是缓存（例如下载的模型、设置或个人文件）`, `${kept} inside this cache folder is not cache (downloaded models, settings or personal files, for example).`)
+      : L('有不属于缓存的小文件（例如登录凭据）或读不到的内容', 'This cache folder also holds small files that are not cache, such as credentials, or content that could not be read.');
+    warn = L(`这个缓存文件夹里${what}。不要整个删除，进去只清理绿色的部分。`,
+      `${what} Do not delete it as a whole: open it and clean only the green parts.`);
   }
   if (info && info.denied) {
     warn = L(`没有权限读取此文件夹的内容，大小未计入。${osText().elevate}。`,
@@ -1927,10 +1936,21 @@ function refreshTheme() {
   renderThemeMenu();
 }
 
-function saveSettings(body) {
-  api('/api/settings', body).then((saved) => {
-    if (saved.warning) toast(L(`设置没有保存：${saved.warning}`, `Settings were not saved: ${saved.warning}`));
-  }).catch((e) => toast(e.message));
+/** 依次保存，后选的一定最后写入；上一次还没存完时，把新的改动攒在一起。 */
+let unsaved = null, saving = false;
+async function saveSettings(body) {
+  unsaved = { ...unsaved, ...body };
+  if (saving) return;
+  saving = true;
+  while (unsaved) {
+    const next = unsaved;
+    unsaved = null;
+    try {
+      const saved = await api('/api/settings', next);
+      if (saved.warning) toast(L(`设置没有保存：${saved.warning}`, `Settings were not saved: ${saved.warning}`));
+    } catch (e) { toast(e.message); }
+  }
+  saving = false;
 }
 
 function renderThemeMenu() {
@@ -1988,10 +2008,12 @@ function bindEvents() {
     showTooltip(null);
   });
   overlay.addEventListener('click', (e) => {
+    if (move?.camera) return;
     const n = hit(e.offsetX, e.offsetY);
     if (n) select(n);
   });
   overlay.addEventListener('dblclick', (e) => {
+    if (move?.camera) return;
     const n = hit(e.offsetX, e.offsetY);
     if (n) enter(n.t === 'a' ? n.parent : n);
   });

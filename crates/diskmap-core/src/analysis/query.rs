@@ -3,7 +3,7 @@
 use super::{AnalysisError, Result, ScanSnapshot, Snapshot, human, metadata};
 use crate::classify::{CLASSES, Classifier, Origin, file_type, tool};
 use crate::i18n::Text;
-use crate::index::{DENIED, Dir, DirId, FileId, Found, Index, MOUNT};
+use crate::index::{DENIED, Dir, DirId, File, FileId, Found, Index, MOUNT};
 use crate::model::{Category, NCLS};
 use crate::platform;
 use crate::scan::{Progress, ScanState};
@@ -129,21 +129,32 @@ pub(super) fn safety(out: &mut Value, cat: Category, in_use: usize) {
 /// 目录的清理建议。缓存目录里混有其他内容时不能说可以整个清理。
 fn dir_safety(out: &mut Value, dir: Dir<'_>, in_use: usize) {
     safety(out, dir.category(), in_use);
-    let kept = dir.not_cache();
-    if kept > 0 {
-        let size = human(kept);
-        out["safety"] = json!("caution");
-        out["advice"] = json!(translated(
-            &format!(
-                "这个缓存文件夹里有 {size} 不是缓存（例如下载的模型、设置或个人文件），不要整个删除，请只清理其中的缓存。"
-            ),
-            &format!(
-                "{size} inside this cache folder is not cache (downloaded models, settings or personal files, for example). Do not delete it as a whole; clean only the caches inside."
-            ),
-        ));
-        out["not_cache_bytes"] = json!(kept);
-        out["not_cache_size"] = json!(size);
+    if dir.category() != Category::Cache || dir.is_only_cache() {
+        return;
     }
+    let kept = dir.not_cache();
+    let size = human(kept);
+    let (zh, en) = if kept > 0 {
+        (
+            format!("有 {size} 不是缓存（例如下载的模型、设置或个人文件）"),
+            format!(
+                "{size} inside this cache folder is not cache (downloaded models, settings or personal files, for example)."
+            ),
+        )
+    } else {
+        (
+            "有不属于缓存的小文件（例如登录凭据）或读不到的内容".to_owned(),
+            "This cache folder also holds small files that are not cache, such as credentials, or content that could not be read."
+                .to_owned(),
+        )
+    };
+    out["safety"] = json!("caution");
+    out["advice"] = json!(translated(
+        &format!("这个缓存文件夹里{zh}，不要整个删除，请只清理其中的缓存。"),
+        &format!("{en} Do not delete it as a whole; clean only the caches inside."),
+    ));
+    out["not_cache_bytes"] = json!(kept);
+    out["not_cache_size"] = json!(size);
 }
 
 fn note(progress: &Progress) -> Option<String> {
@@ -394,11 +405,32 @@ impl<'a> Context<'a> {
             Entry::Group { bytes, .. } => bytes,
         }
     }
-    fn entry_cat(&self, e: Entry) -> Category {
-        match e {
-            Entry::File(f) => self.index.file(f).category(),
-            Entry::Group { category, .. } => category,
-        }
+    /// 直接放在一个目录里的缓存文件。合并显示的小文件可能混有几种类别，只取其中是缓存的部分。
+    fn cached_files(&self, id: DirId) -> Vec<Entry> {
+        let projection = self.files(id);
+        let cached = |file: &File<'_>| file.category() == Category::Cache;
+        projection
+            .entries
+            .iter()
+            .filter_map(|&entry| match entry {
+                Entry::File(file) => cached(&self.index.file(file)).then_some(entry),
+                Entry::Group { .. } => {
+                    let shown = projection.retained.as_ref();
+                    let (mut bytes, mut count) = (0, 0);
+                    for file in self.index.dir(id).files().filter(cached) {
+                        if !shown.is_some_and(|shown| shown.contains(&file.id())) {
+                            bytes += file.size();
+                            count += 1;
+                        }
+                    }
+                    (count > 0).then_some(Entry::Group {
+                        bytes,
+                        count,
+                        category: Category::Cache,
+                    })
+                }
+            })
+            .collect()
     }
     fn item_size(&self, i: Item) -> u64 {
         match i {
@@ -617,22 +649,14 @@ impl<'a> Context<'a> {
         while let Some(id) = stack.pop() {
             for child in self.index.dir(id).subdirs() {
                 // 混有其他内容的缓存目录不能整个推荐，进去挑出是缓存的部分
-                if child.category() == Category::Cache && child.not_cache() == 0 {
+                if child.is_only_cache() {
                     candidates.push(Item::Dir(child.id()));
                 } else {
                     stack.push(child.id());
                 }
             }
-            candidates.extend(
-                self.files(id)
-                    .entries
-                    .iter()
-                    .copied()
-                    .filter(|&e| self.entry_cat(e) == Category::Cache)
-                    .map(|e| Item::File(id, e)),
-            );
+            candidates.extend(self.cached_files(id).into_iter().map(|e| Item::File(id, e)));
         }
-        // 合并显示的小文件可能混有几种类别，合计以索引里每个文件的类别为准
         let total = d.category_sizes()[Category::Cache.index()];
         candidates.retain(|&i| self.item_size(i) >= min_bytes);
         candidates.sort_by_key(|&i| Reverse(self.item_size(i)));

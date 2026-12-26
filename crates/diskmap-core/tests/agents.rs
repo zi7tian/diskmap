@@ -55,6 +55,22 @@ const FILES: &[(&str, usize)] = &[
     ("work/app/main.rs", 100_000),
     ("work/app/.claude/worktrees/w/main.rs", 600),
     ("work/app/.claude.json", 70),
+    // 会话目录里的日志是缓存，不算会话
+    (".claude/projects/app/run.log", 40),
+    // cargo 的编译目录，名字可以不叫 target；工作副本里的归那个工具
+    ("work/rust/Cargo.toml", 20),
+    ("work/rust/out/.rustc_info.json", 30),
+    ("work/rust/out/CACHEDIR.TAG", 40),
+    ("work/rust/out/debug/app.o", 7000),
+    ("work/app/.claude/worktrees/w/target/.rustc_info.json", 10),
+    ("work/app/.claude/worktrees/w/target/CACHEDIR.TAG", 10),
+    ("work/app/.claude/worktrees/w/target/debug/w.o", 900),
+    // 同名但没有标志文件，或者就是项目本身，都不算
+    ("work/plain/target/result.csv", 60),
+    ("work/inplace/Cargo.toml", 5),
+    ("work/inplace/.rustc_info.json", 5),
+    ("work/inplace/CACHEDIR.TAG", 5),
+    ("work/inplace/src/main.rs", 50),
     (".cache/huggingface/hub/model.safetensors", 3000),
     (".cache/pip/wheel.whl", 500),
 ];
@@ -138,7 +154,8 @@ fn usage_is_split_by_tool_and_purpose() {
         HashMap::from([
             (key("claude-code", "sessions"), (5000, 1)),
             (key("claude-code", "memory"), (300, 1)),
-            (key("claude-code", "cache"), (700, 1)),
+            // 快照、会话目录里的日志、工作副本里编译出来的 3 个文件
+            (key("claude-code", "cache"), (700 + 40 + 920, 5)),
             // 放在普通文件夹里的 .claude.json 也算
             (key("claude-code", "config"), (180, 2)),
             (key("claude-code", "data"), (90, 1)),
@@ -150,8 +167,19 @@ fn usage_is_split_by_tool_and_purpose() {
             (key("huggingface", "models"), (3000, 1)),
         ])
     );
-    // 除了用户自己的 main.rs 和 pip 的缓存，全部有归属，没有重复计算
-    let expected: usize = FILES.iter().map(|(_, size)| size).sum::<usize>() - 100_500;
+    // 除了用户自己的项目和 pip 的缓存，全部有归属，没有重复计算
+    let own = |path: &str| {
+        path.starts_with(".cache/pip")
+            || path == "work/app/main.rs"
+            || ["work/rust", "work/plain", "work/inplace"]
+                .iter()
+                .any(|project| path.starts_with(project))
+    };
+    let expected: usize = FILES
+        .iter()
+        .filter(|(path, _)| !own(path))
+        .map(|(_, size)| size)
+        .sum();
     assert_eq!(report["bytes"], expected);
     let order: Vec<_> = report["tools"]
         .as_array()
@@ -163,7 +191,7 @@ fn usage_is_split_by_tool_and_purpose() {
         order,
         [
             ("codex", &json!(8000)),
-            ("claude-code", &json!(700)),
+            ("claude-code", &json!(1660)),
             ("huggingface", &json!(0)),
             ("shared", &json!(0)),
             ("cursor", &json!(0)),
@@ -231,13 +259,45 @@ fn mixed_cache_folders_are_not_offered_as_a_whole() {
 }
 
 #[test]
+fn cargo_build_folders_are_recognized_by_their_content() {
+    let fixture = Fixture::new();
+    let category = |path: &str| {
+        let found = analysis::explain(&fixture, &fixture.path(path)).unwrap();
+        found["category"].as_str().unwrap().to_owned()
+    };
+    for path in ["work/rust/out", "work/rust/out/debug/app.o"] {
+        assert_eq!(category(path), "cache", "{path}");
+    }
+    for path in [
+        "work/rust",
+        "work/rust/Cargo.toml",
+        "work/plain/target",
+        "work/plain/target/result.csv",
+        "work/inplace",
+        "work/inplace/src/main.rs",
+    ] {
+        assert_eq!(category(path), "user", "{path}");
+    }
+    let built = fixture.path("work/app/.claude/worktrees/w/target");
+    let built = analysis::explain(&fixture, &built).unwrap();
+    assert_eq!(built["category"], "cache");
+    assert_eq!(built["agent"], "Claude Code");
+    // 各级目录的合计跟着更新
+    let index = fixture.scan.index();
+    let total: u64 = index.root().category_sizes().iter().sum();
+    assert_eq!(total, index.root().size());
+    let cleanup = analysis::cleanup(&fixture, Some(&fixture.path("work/rust")), 9, 0).unwrap();
+    assert_eq!(cleanup["reclaimable_bytes"], 7070);
+}
+
+#[test]
 fn usage_can_start_inside_a_tool_folder_or_find_nothing() {
     let fixture = Fixture::new();
     let inside = analysis::agents(&fixture, Some(&fixture.path(".claude/projects"))).unwrap();
-    assert_eq!(inside["bytes"], 5300);
+    assert_eq!(inside["bytes"], 5340);
     assert_eq!(inside["percent"], 100.0);
     let project = analysis::agents(&fixture, Some(&fixture.path("work"))).unwrap();
-    assert_eq!(project["bytes"], 760);
+    assert_eq!(project["bytes"], 1680);
     assert!(analysis::agents(&fixture, Some(&fixture.path("missing"))).is_err());
 
     // 报告里只有存在 AI 工具的文件时才多出这一节
@@ -246,7 +306,7 @@ fn usage_can_start_inside_a_tool_folder_or_find_nothing() {
     assert!(text.contains("## AI 助手留下的文件"), "{text}");
     assert!(text.contains("| Codex |"), "{text}");
     let report = analysis::report_json(&fixture, Some(&fixture.path("work/app/.claude")), 5);
-    assert_eq!(report.unwrap()["agents"]["bytes"], 600);
+    assert_eq!(report.unwrap()["agents"]["bytes"], 1520);
 }
 
 #[test]

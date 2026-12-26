@@ -659,7 +659,7 @@ fn agent_http_scan_analysis_view_and_show_work_together() {
     let root = fixture.0.join("data");
     fs::create_dir_all(root.join("child")).unwrap();
     fs::write(root.join("file.txt"), b"hello").unwrap();
-    fs::write(root.join("child/cache.log"), b"log").unwrap();
+    fs::write(root.join("child/cache.part"), b"log").unwrap();
     let server = fixture.serve("test-token");
     let host = format!("127.0.0.1:{}", server.port);
     let body = json!({"path": root, "apparent": true, "same_fs": false}).to_string();
@@ -800,7 +800,7 @@ fn agent_numeric_errors_follow_legacy_order_and_status() {
     let fixture = Fixture::new();
     let root = fixture.0.join("data");
     fs::create_dir(&root).unwrap();
-    fs::write(root.join("cache.log"), b"log").unwrap();
+    fs::write(root.join("cache.part"), b"log").unwrap();
     let server = fixture.serve("test-token");
     let host = format!("127.0.0.1:{}", server.port);
     let idle = request(

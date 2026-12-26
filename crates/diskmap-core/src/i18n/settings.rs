@@ -70,7 +70,7 @@ fn write_settings(path: &Path, settings: &Map<String, Value>) -> io::Result<()> 
         fs::create_dir_all(parent)?;
     }
     let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
+    temporary.push(format!(".{}.tmp", std::process::id()));
     let temporary = PathBuf::from(temporary);
     let file = fs::File::create(&temporary)?;
     serde_json::to_writer_pretty(file, settings)?;

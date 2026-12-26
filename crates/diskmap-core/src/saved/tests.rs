@@ -369,7 +369,16 @@ fn results_of_other_versions_are_classified_again() {
         DirId(index.fill_dir(id, dirs, files).unwrap().dirs.start)
     };
     let bob = fill(DirId::ROOT, &[dir("bob")], &[]);
-    let claude = fill(bob, &[dir(".claude"), dir("locked")], &[file("a.txt", 5)]);
+    // 扫描 NTFS 时按记录编号认出的元文件，名字规则认不出来，也要保持系统核心
+    let meta = NewFile {
+        category: Category::Core,
+        ..file("meta", 9)
+    };
+    let claude = fill(
+        bob,
+        &[dir(".claude"), dir("locked")],
+        &[file("a.txt", 5), meta],
+    );
     let projects = fill(claude, &[dir("projects")], &[]);
     fill(projects, &[], &[file("s.jsonl", 70)]);
     index.add_flags(DirId(claude.0 + 1), DENIED);
@@ -384,7 +393,7 @@ fn results_of_other_versions_are_classified_again() {
     let sizes = |scan: &Scan| scan.index().root().category_sizes();
     // 同一版本保存的结果原样打开
     let same = store.load(&id, current.clone()).unwrap().unwrap();
-    assert_eq!(sizes(&same), [0, 0, 0, 0, 0, 0, 75, 0]);
+    assert_eq!(sizes(&same), [9, 0, 0, 0, 0, 0, 75, 0]);
 
     let path = store.path(&id).unwrap();
     let mut bytes = fs::read(&path).unwrap();
@@ -397,7 +406,7 @@ fn results_of_other_versions_are_classified_again() {
     recheck(&mut bytes);
     fs::write(&path, &bytes).unwrap();
     let upgraded = store.load(&id, current.clone()).unwrap().unwrap();
-    assert_eq!(sizes(&upgraded), [0, 0, 0, 0, 5, 0, 0, 70]);
+    assert_eq!(sizes(&upgraded), [9, 0, 0, 0, 5, 0, 0, 70]);
     assert_eq!(upgraded.progress(), scan.progress());
     let index = upgraded.index();
     let Some(Found::Dir(sessions)) = index.find(&home.join(".claude").join("projects")) else {

@@ -99,11 +99,18 @@ pub(super) fn classifier(
             Text::new("应用的设置文件", "Settings file of an app"),
             false,
         ),
+        (
+            Text::new(
+                "Rust 的编译输出（用 cargo clean 清理，下次编译会重新生成）",
+                "Rust build output (cargo clean removes it; the next build recreates it)",
+            ),
+            false,
+        ),
     ] {
         let id = b.intern(reason);
         b.c.traits[id.0 as usize].app = app;
     }
-    debug_assert_eq!(b.c.reasons.len(), APP_CONFIG.0 as usize + 1);
+    debug_assert_eq!(b.c.reasons.len(), CARGO_OUTPUT.0 as usize + 1);
 
     let (dir_specs, file_specs, home_specs) = match os {
         Os::Linux => (rules::LINUX_DIRS, rules::LINUX_FILES, rules::LINUX_HOME),
@@ -289,10 +296,15 @@ impl Builder {
                 legacy: true,
             });
         }
-        let library = self.intern(names::STEAM_LIBRARY);
-        for (name, category, reason) in names::STEAM {
-            let class = (*category, self.intern(reason.clone()));
-            self.child(library, name, class);
+        for (parent, children) in [
+            (names::STEAM_LIBRARY, names::STEAM),
+            (names::SITE_DATA, names::SITE_CACHES),
+        ] {
+            let parent = self.intern(parent);
+            for (name, category, reason) in children {
+                let class = (*category, self.intern(reason.clone()));
+                self.child(parent, name, class);
+            }
         }
         if os == Os::Windows {
             for (name, category, reason) in names::DRIVE_ROOT {

@@ -75,11 +75,6 @@ const VENV: (&str, &str) = (
     "Python virtual environment (a project's can be rebuilt from its requirements)",
 );
 
-const SITE_CACHE: (&str, &str) = (
-    "网站的离线缓存（再次打开网站时重新下载）",
-    "Offline cache of websites (downloaded again when they are opened)",
-);
-
 /// 版本库的管理目录。里面不再按名字猜：`.git/logs` 是版本历史，不是日志缓存。
 pub(super) const REPOSITORIES: [&str; 3] = [".git", ".svn", ".hg"];
 
@@ -145,14 +140,8 @@ pub(super) const DIR_NAMES: &[NameRule] = &[
         "Jupyter 的检查点（每个笔记本上次保存的副本）",
         "Jupyter checkpoints (a copy of each notebook as last saved)",
     ),
-    // 注册信息留在 Database 里，只有下面两个子目录是缓存
-    keep(
-        "Service Worker",
-        "网站的离线数据",
-        "Offline data of websites",
-    ),
-    cache("CacheStorage", SITE_CACHE.0, SITE_CACHE.1),
-    cache("ScriptCache", SITE_CACHE.0, SITE_CACHE.1),
+    // 浏览器的 Service Worker 目录，只有 SITE_CACHES 里的子目录是缓存，注册信息在 Database 里
+    ("Service Worker", None, SITE_DATA, When::Open),
     open(
         ".vscode",
         Category::Config,
@@ -194,6 +183,7 @@ pub(super) const DIR_NAMES: &[NameRule] = &[
     ),
     // 应用数据里的缓存
     app("Application Cache"),
+    app("CacheStorage"),
     app("Cache_Data"),
     app("CachedExtensions"),
     app("CachedImages"),
@@ -211,6 +201,7 @@ pub(super) const DIR_NAMES: &[NameRule] = &[
     app("Media Cache"),
     app("Media Cache Files"),
     app("OptixCache"),
+    app("ScriptCache"),
     app("TempState"),
     app("VkCache"),
     app("_cache"),
@@ -278,6 +269,20 @@ pub(super) const STEAM: &[Place] = &[
         "Steam temporary files",
     ),
 ];
+
+/// `Service Worker` 的说明和里面的缓存。这些名字太普通，在别处不认。
+pub(super) const SITE_DATA: Text = Text::new("网站的离线数据", "Offline data of websites");
+pub(super) const SITE_CACHES: &[Place] = &[
+    at("CacheStorage", Category::Cache, SITE.0, SITE.1),
+    at("ScriptCache", Category::Cache, SITE.0, SITE.1),
+];
+const SITE: (&str, &str) = (
+    "网站的离线缓存（再次打开网站时重新下载）",
+    "Offline cache of websites (downloaded again when they are opened)",
+);
+
+/// cargo 在编译目录里写下的文件，两个都在才算。
+pub(super) const CARGO_OUTPUT: [&str; 2] = [".rustc_info.json", "CACHEDIR.TAG"];
 
 type Place = (&'static str, Category, Text);
 

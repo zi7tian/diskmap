@@ -240,10 +240,9 @@ pub fn info(
                 "denied": dir.flags() & DENIED != 0,
             });
             agent(&mut out, classifier.dir_origin(dir.class()), &path, true);
-            // 缓存目录里不是缓存的字节数，界面据此提醒不要整个删除
-            let kept = dir.not_cache();
-            if kept > 0 {
-                out["kept"] = json!(kept);
+            // 缓存目录里混有其他内容时给出它们的字节数（很小的文件占用可能是 0），界面据此提醒不要整个删除
+            if dir.category() == Category::Cache && !dir.is_only_cache() {
+                out["kept"] = json!(dir.not_cache());
             }
             Some(out)
         }
